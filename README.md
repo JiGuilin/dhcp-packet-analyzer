@@ -48,7 +48,25 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 
 ## 快速开始
 
-### 方式一：直接运行（给最终用户）
+### 方式一：安装包（推荐给最终用户）
+
+直接运行 **`DHCP-Lens-Setup-1.0.2.exe`**：
+
+- 安装到 `C:\Program Files\DHCP Lens`；
+- 自动创建开始菜单、桌面快捷方式，以及「DHCP 透视镜（管理员）」快捷方式（实时抓包用）；
+- 控制面板可正常卸载；
+- **不包含 Npcap**（许可证禁止再分发），首次启动由程序引导下载或选择本地安装包；
+- 安装包未做代码签名，Windows SmartScreen 提示时点 **「更多信息 → 仍要运行」**。
+
+自己编译安装包（需要 NSIS 3.x）：
+
+```bash
+cargo build --release
+makensis installer\dhcp-lens.nsi
+# 输出：DHCP-Lens-Setup-1.0.2.exe
+```
+
+### 方式二：免安装运行（zip）
 
 1. 双击 **`run-as-admin.bat`**（自动弹 UAC，推荐），或右键 `dhcp-lens.exe` → **以管理员身份运行**。
 2. 首次启动会自动检查抓包驱动 **Npcap**：
@@ -67,7 +85,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 >
 > 下载失败（代理/内网）时：点「打开官网」手动下载，或点「选择本地安装包」使用你已经下载好的 `npcap-*.exe`。
 
-### 方式二：从源码构建
+### 方式三：从源码构建
 
 ```bash
 # Rust 1.75+（Windows 使用 MSVC 工具链）
@@ -77,7 +95,7 @@ cargo build --release
 
 > 仓库里的 `.cargo/config.toml` 配置了国内镜像（aliyun）。如果你的网络可以直连 crates.io，删掉该文件即可。
 
-### 方式三：命令行
+### 方式四：命令行
 
 ```bash
 dhcp-lens                    # 打开空界面

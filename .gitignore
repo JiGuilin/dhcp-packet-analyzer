@@ -2,6 +2,7 @@
 /dist
 /dhcp-lens-v0.1.0-windows-x64
 *.zip
+/DHCP-Lens-Setup-*.exe
 npcap-*.exe
 
 # 本地编辑器/系统文件
