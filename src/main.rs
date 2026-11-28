@@ -1,0 +1,68 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod analysis;
+mod app;
+mod capture;
+mod demo;
+mod dhcp;
+mod report;
+
+use std::path::PathBuf;
+
+use app::StartMode;
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_help();
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--make-demo") {
+        let path = args
+            .get(pos + 1)
+            .cloned()
+            .unwrap_or_else(|| "dhcp-demo.pcap".to_string());
+        match demo::write_demo_pcap(std::path::Path::new(&path)) {
+            Ok(_) => println!("已生成示例 pcap：{path}"),
+            Err(e) => eprintln!("生成失败：{e}"),
+        }
+        return Ok(());
+    }
+
+    let start = if args.iter().any(|a| a == "--demo") {
+        StartMode::Demo
+    } else if let Some(path) = args.iter().find(|a| !a.starts_with("--")) {
+        StartMode::File(PathBuf::from(path))
+    } else {
+        StartMode::Empty
+    };
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1400.0, 880.0])
+            .with_min_inner_size([1200.0, 700.0])
+            .with_title("DHCP 透视镜 · 抓包诊断"),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "DHCP 透视镜",
+        options,
+        Box::new(move |cc| Box::new(app::App::new(cc, start))),
+    )
+}
+
+fn print_help() {
+    println!("DHCP 透视镜 - DHCP 抓包分析工具");
+    println!();
+    println!("用法：");
+    println!("  dhcp-lens                    启动界面（空状态，选网卡开始抓包）");
+    println!("  dhcp-lens --demo             启动并加载内置演示数据");
+    println!("  dhcp-lens 抓包.pcap          启动并直接分析 pcap / pcapng 文件");
+    println!("  dhcp-lens --make-demo out.pcap  生成一份演示用 pcap 文件");
+    println!();
+    println!("提示：Windows 实时抓包需要 Npcap（安装时勾选 WinPcap API 兼容模式），");
+    println!("      并以管理员身份运行。");
+}

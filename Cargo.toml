@@ -1,0 +1,24 @@
+[package]
+name = "dhcp-lens"
+version = "0.1.0"
+edition = "2021"
+description = "DHCP 抓包分析 / DORA 流程图诊断工具"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.27.2", default-features = false, features = ["glow", "default_fonts"] }
+pcap-file = "2.0"
+libloading = "0.8"
+sha2 = "0.10"
+rfd = "0.14"
+chrono = "0.4"
+
+[features]
+# 用于生成界面截图（开发/文档用），需设置 EFRAME_SCREENSHOT_TO=xxx.png
+screenshot = ["eframe/__screenshot"]
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
+codegen-units = 1

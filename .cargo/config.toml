@@ -1,0 +1,10 @@
+# 国内网络访问 crates.io 较慢时，使用 rsproxy 镜像拉取依赖。
+# 如果你的网络可以直连 crates.io，删掉这个文件即可。
+[source.crates-io]
+replace-with = "aliyun"
+
+[source.aliyun]
+registry = "sparse+https://mirrors.aliyun.com/crates.io-index/"
+
+[net]
+retry = 5

@@ -1,0 +1,11 @@
+/target
+/dist
+/dhcp-lens-v0.1.0-windows-x64
+*.zip
+npcap-*.exe
+
+# 本地编辑器/系统文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,12 @@
+* text=auto
+
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.gitignore text eol=lf
+*.gitattributes text eol=lf
+*.bat text eol=crlf
+
+*.png binary
+*.pcap binary
+*.exe binary
