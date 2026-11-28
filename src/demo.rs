@@ -436,35 +436,8 @@ pub fn demo_packets(base: f64) -> Vec<DhcpPacket> {
 
 /// 生成一份可直接用 Wireshark 打开、也能被本工具读取的演示 pcap。
 pub fn write_demo_pcap(path: &std::path::Path) -> Result<(), String> {
-    use std::io::Write;
-
-    let base = crate::capture::now_epoch();
-    let packets = demo_packets(base);
-
-    let mut file = std::fs::File::create(path).map_err(|e| format!("创建文件失败：{e}"))?;
-    let mut header = Vec::new();
-    header.extend_from_slice(&0xA1B2C3D4u32.to_le_bytes()); // magic（小端）
-    header.extend_from_slice(&2u16.to_le_bytes());
-    header.extend_from_slice(&4u16.to_le_bytes());
-    header.extend_from_slice(&0i32.to_le_bytes());
-    header.extend_from_slice(&0u32.to_le_bytes());
-    header.extend_from_slice(&65535u32.to_le_bytes());
-    header.extend_from_slice(&1u32.to_le_bytes()); // Ethernet
-    file.write_all(&header).map_err(|e| format!("写入失败：{e}"))?;
-
-    for p in &packets {
-        let frame = p.to_ethernet_frame();
-        let secs = p.ts.trunc().max(0.0) as u32;
-        let usec = ((p.ts.fract().max(0.0)) * 1_000_000.0) as u32;
-        let mut rec = Vec::with_capacity(16 + frame.len());
-        rec.extend_from_slice(&secs.to_le_bytes());
-        rec.extend_from_slice(&usec.to_le_bytes());
-        rec.extend_from_slice(&(frame.len() as u32).to_le_bytes());
-        rec.extend_from_slice(&(frame.len() as u32).to_le_bytes());
-        rec.extend_from_slice(&frame);
-        file.write_all(&rec).map_err(|e| format!("写入失败：{e}"))?;
-    }
-    Ok(())
+    let packets = demo_packets(crate::capture::now_epoch());
+    crate::capture::save_pcap(path, &packets).map(|_| ())
 }
 
 #[cfg(test)]
@@ -487,7 +460,9 @@ mod tests {
         let packets = crate::capture::load_capture_file(&path).expect("read demo pcap");
         let _ = std::fs::remove_file(&path);
         assert_eq!(packets.len(), demo_packets(1_700_000_000.0).len());
-        assert!(packets.iter().all(|p| p.vlan.is_some() || p.vlan.is_none()));
+        assert!(packets.iter().all(|p| {
+            p.src_port == 67 || p.src_port == 68 || p.dst_port == 67 || p.dst_port == 68
+        }));
     }
 
     #[test]

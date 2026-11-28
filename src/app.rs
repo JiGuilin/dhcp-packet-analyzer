@@ -563,6 +563,31 @@ impl App {
         }
     }
 
+    fn save_pcap_dialog(&mut self) {
+        if self.packets.is_empty() {
+            self.toast("没有可保存的 DHCP 报文");
+            return;
+        }
+        let default = format!(
+            "dhcp-capture-{}.pcap",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        );
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default)
+            .add_filter("pcap", &["pcap"])
+            .set_title("保存 DHCP 报文（只含 UDP 67/68）")
+            .save_file()
+        {
+            match capture::save_pcap(&path, &self.packets) {
+                Ok(n) => self.toast(format!(
+                    "已保存 {n} 个 DHCP 报文：{}",
+                    path.display()
+                )),
+                Err(e) => self.toast(format!("保存失败：{e}")),
+            }
+        }
+    }
+
     fn clear_all(&mut self) {
         self.stop_capture();
         self.packets.clear();
@@ -965,18 +990,6 @@ impl App {
                                 .size(10.5)
                                 .color(MUTED),
                         );
-                        let renew = egui::Button::new(
-                            RichText::new("重新获取 IP").size(12.0),
-                        );
-                        if ui
-                            .add_enabled(!self.dhcp_renew_running, renew)
-                            .on_hover_text(
-                                "对当前网卡执行释放 + 重新获取 DHCP（会短暂断网）",
-                            )
-                            .clicked()
-                        {
-                            self.request_renew();
-                        }
                         if self.dhcp_renew_running {
                             ui.spinner();
                         }
@@ -997,6 +1010,15 @@ impl App {
                         .clicked()
                     {
                         self.export_report();
+                    }
+                    if ui
+                        .add_enabled(!self.packets.is_empty(), egui::Button::new("保存 pcap"))
+                        .on_hover_text(
+                            "只保存 DHCP 报文（UDP 67/68），可直接用 Wireshark 打开",
+                        )
+                        .clicked()
+                    {
+                        self.save_pcap_dialog();
                     }
                     if ui.button("帮助").clicked() {
                         self.show_help = true;

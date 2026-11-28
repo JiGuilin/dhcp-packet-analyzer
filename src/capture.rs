@@ -470,6 +470,65 @@ pub fn parse_any_frame(data: &[u8], ts: f64, origin: Origin) -> Option<DhcpPacke
 // pcap / pcapng 文件读取
 // ---------------------------------------------------------------------------
 
+/// 只保存 DHCP 报文：把每个 `DhcpPacket` 重新封装成以太网帧写入 pcap。
+///
+/// 程序本身只保留 DHCP（UDP 67/68），所以导出的文件里不会包含其他流量。
+pub fn save_pcap(path: &Path, packets: &[DhcpPacket]) -> Result<usize, String> {
+    use std::io::Write;
+
+    if packets.is_empty() {
+        return Err("没有可保存的 DHCP 报文。".to_string());
+    }
+
+    let file = File::create(path).map_err(|e| format!("创建文件失败：{e}"))?;
+    let mut writer = std::io::BufWriter::new(file);
+
+    let mut header = Vec::with_capacity(24);
+    header.extend_from_slice(&0xA1B2C3D4u32.to_le_bytes()); // magic（小端）
+    header.extend_from_slice(&2u16.to_le_bytes());
+    header.extend_from_slice(&4u16.to_le_bytes());
+    header.extend_from_slice(&0i32.to_le_bytes());
+    header.extend_from_slice(&0u32.to_le_bytes());
+    header.extend_from_slice(&65535u32.to_le_bytes());
+    header.extend_from_slice(&1u32.to_le_bytes()); // Ethernet
+    writer
+        .write_all(&header)
+        .map_err(|e| format!("写入失败：{e}"))?;
+
+    let mut order: Vec<usize> = (0..packets.len()).collect();
+    order.sort_by(|&a, &b| {
+        packets[a]
+            .ts
+            .partial_cmp(&packets[b].ts)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut count = 0usize;
+    for i in order {
+        let packet = &packets[i];
+        let frame = packet.to_ethernet_frame();
+        let ts = packet.ts.max(0.0);
+        let secs = ts.trunc() as u64;
+        let secs =
+            u32::try_from(secs).map_err(|_| "时间戳超出 pcap 范围。".to_string())?;
+        let usec = (ts.fract() * 1_000_000.0) as u32;
+        let len = u32::try_from(frame.len()).map_err(|_| "报文过大。".to_string())?;
+
+        let mut record = Vec::with_capacity(16 + frame.len());
+        record.extend_from_slice(&secs.to_le_bytes());
+        record.extend_from_slice(&usec.to_le_bytes());
+        record.extend_from_slice(&len.to_le_bytes());
+        record.extend_from_slice(&len.to_le_bytes());
+        record.extend_from_slice(&frame);
+        writer
+            .write_all(&record)
+            .map_err(|e| format!("写入失败：{e}"))?;
+        count += 1;
+    }
+    writer.flush().map_err(|e| format!("写入失败：{e}"))?;
+    Ok(count)
+}
+
 pub fn load_capture_file(path: &Path) -> Result<Vec<DhcpPacket>, String> {
     let mut file = File::open(path).map_err(|e| format!("打不开文件：{e}"))?;
     let mut magic = [0u8; 4];
