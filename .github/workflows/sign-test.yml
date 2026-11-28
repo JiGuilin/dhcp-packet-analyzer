@@ -72,7 +72,6 @@ jobs:
         with:
           name: unsigned-installer
           path: DHCP-Packet-Analyzer-Setup-${{ env.APP_VERSION }}.exe
-          archive: false
 
       # The GitHub connector requires a Trusted Build System registered for the
       # organization. Until SignPath enables it, submit through the REST API,

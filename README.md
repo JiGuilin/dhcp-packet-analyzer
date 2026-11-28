@@ -265,7 +265,7 @@ dhcp-lens/
 
 - `.github/workflows/ci.yml`：push / PR 自动跑 `cargo test`、`cargo build --release`，并用 NSIS 构建安装包，上传 Actions artifact。
 - `.github/workflows/release.yml`：推送 `v*` tag 时构建并发布 GitHub Release。配置了 SignPath 变量后会先签名再发布；未配置时发布未签名版。
-- `.github/workflows/sign-test.yml`：手动运行，构建安装包并用 SignPath 测试证书签名，产物只上传到 Actions artifact，不创建 Release。
+- `.github/workflows/sign-test.yml`：手动运行，构建安装包并用 SignPath 测试证书签名，产物只上传到 Actions artifact，不创建 Release。该工作流通过 SignPath REST API 直接提交（不需要 Trusted Build System），仅用于验证签名链路；正式发布仍走 GitHub connector。
 
 SignPath 配置（仓库 Settings → Secrets and variables → Actions）：
 
