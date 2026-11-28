@@ -7,11 +7,15 @@ license = "MIT"
 
 [dependencies]
 eframe = { version = "0.27.2", default-features = false, features = ["glow", "default_fonts"] }
+image = { version = "0.24", default-features = false, features = ["png"] }
 pcap-file = "2.0"
 libloading = "0.8"
 sha2 = "0.10"
 rfd = "0.14"
 chrono = "0.4"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
 
 [features]
 # 用于生成界面截图（开发/文档用），需设置 EFRAME_SCREENSHOT_TO=xxx.png

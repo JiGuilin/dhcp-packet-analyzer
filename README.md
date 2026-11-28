@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo-256.png" width="96" alt="DHCP 透视镜 logo">
+</p>
+
 # DHCP 透视镜 · dhcp-lens
 
 > 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
@@ -216,6 +220,10 @@ dhcp-lens/
 │  ├─ app.rs        egui 界面（流程图、详情、报告按钮）
 │  └─ report.rs     Markdown 报告生成
 ├─ docs/            截图、示例 pcap
+├─ assets/          logo.png / logo-256.png / dhcp-lens.ico
+├─ tools/
+│  └─ make_icon.py  用 Pillow 重新生成 logo 和多尺寸 ico
+├─ build.rs         Windows exe 图标/版本资源（winres）
 ├─ Cargo.toml
 └─ .cargo/config.toml   国内 crates.io 镜像（可删）
 ```
@@ -265,7 +273,7 @@ ipconfig /renew
 
 工具只显示 DHCP（UDP 67/68），网页、视频等普通流量不会出现在左侧。
 
-> 网卡下拉默认会隐藏 **Hyper-V / WAN Miniport / Loopback / 无 IPv4** 的虚拟网卡，并把默认路由所在网卡标成 **「✓ 当前上网」** 自动选中。要抓虚拟网卡（Hyper-V / VPN / WSL）时，打开下拉顶部的 **「显示全部网卡」** 即可。
+> 网卡下拉默认会隐藏 **Hyper-V / WAN Miniport / Loopback / 无 IPv4** 的虚拟网卡，并把默认路由所在网卡标成 **「● 当前上网」** 自动选中。要抓虚拟网卡（Hyper-V / VPN / WSL）时，打开下拉顶部的 **「显示全部网卡」** 即可。
 
 ---
 

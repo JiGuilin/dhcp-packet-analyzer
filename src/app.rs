@@ -116,6 +116,7 @@ pub struct App {
     dhcp_renew_running: bool,
     show_renew_confirm: bool,
     show_all_interfaces: bool,
+    logo: Option<egui::TextureHandle>,
     only_problems: bool,
     source_label: String,
 }
@@ -156,6 +157,7 @@ impl App {
             dhcp_renew_running: false,
             show_renew_confirm: false,
             show_all_interfaces: false,
+            logo: load_logo_texture(&cc.egui_ctx),
             only_problems: false,
             source_label: "未开始".to_string(),
         };
@@ -772,7 +774,7 @@ fn interface_is_hidden(i: &IfaceInfo) -> bool {
 
 fn interface_display_label(i: &IfaceInfo) -> String {
     if i.is_default {
-        format!("{}   ✓ 当前上网", i.label)
+        format!("{}   ● 当前上网", i.label)
     } else {
         i.label.clone()
     }
@@ -849,15 +851,24 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (mark, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                    ui.painter().rect_filled(mark, Rounding::same(10.0), ACCENT);
-                    ui.painter().text(
-                        mark.center(),
-                        Align2::CENTER_CENTER,
-                        "D",
-                        FontId::proportional(21.0),
-                        WHITE,
-                    );
+                    if let Some(logo) = &self.logo {
+                        ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                            logo.id(),
+                            vec2(40.0, 40.0),
+                        )));
+                    } else {
+                        let (mark, _) =
+                            ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(mark, Rounding::same(10.0), ACCENT);
+                        ui.painter().text(
+                            mark.center(),
+                            Align2::CENTER_CENTER,
+                            "D",
+                            FontId::proportional(21.0),
+                            WHITE,
+                        );
+                    }
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("DHCP 透视镜").size(18.0).strong().color(TEXT));
@@ -896,7 +907,7 @@ impl App {
                         .map(|i| {
                             let base = short_iface(&i.label);
                             if i.is_default {
-                                format!("✓ {base}")
+                                format!("● {base}")
                             } else {
                                 base
                             }
@@ -976,22 +987,6 @@ impl App {
                         .min_size(vec2(108.0, 28.0));
                         if ui.add(btn).clicked() {
                             self.start_capture();
-                        }
-                    }
-
-                    let live_stats = self
-                        .capture
-                        .as_ref()
-                        .map(|c| (c.frames(), c.dhcp_packets()));
-                    if let Some((frames, dhcp)) = live_stats {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("网卡 {frames} 帧 · DHCP {dhcp} 个"))
-                                .size(10.5)
-                                .color(MUTED),
-                        );
-                        if self.dhcp_renew_running {
-                            ui.spinner();
                         }
                     }
 
@@ -1150,25 +1145,6 @@ impl App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.flows.is_empty() {
-                            ui.add_space(20.0);
-                            if self.capture.is_some() {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new("正在抓包，等待 DHCP…")
-                                            .size(12.0)
-                                            .color(TEXT),
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(
-                                        "只有 DHCP 报文才会出现在这里。没有申请地址的客户端不会显示。",
-                                    )
-                                    .size(10.5)
-                                    .color(FAINT),
-                                );
-                            }
                             return;
                         }
                         for flow in &self.flows {
@@ -2894,6 +2870,19 @@ fn hex_dump(data: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 // 字体与主题
 // ---------------------------------------------------------------------------
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes = include_bytes!("../assets/logo-256.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let pixels = img.into_raw();
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+    Some(ctx.load_texture(
+        "dhcp-lens-logo",
+        color,
+        egui::TextureOptions::LINEAR,
+    ))
+}
 
 fn setup_fonts(ctx: &egui::Context) {
     // egui 自带字体没有中文，运行时从系统加载一份中文字体。

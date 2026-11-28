@@ -43,6 +43,7 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 880.0])
             .with_min_inner_size([1200.0, 700.0])
+            .with_icon(load_icon())
             .with_title("DHCP 透视镜 · 抓包诊断"),
         ..Default::default()
     };
@@ -52,6 +53,26 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Box::new(app::App::new(cc, start))),
     )
+}
+
+fn load_icon() -> eframe::egui::IconData {
+    let bytes = include_bytes!("../assets/logo-256.png");
+    match image::load_from_memory(bytes) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            eframe::egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            }
+        }
+        Err(_) => eframe::egui::IconData {
+            rgba: vec![0, 0, 0, 0],
+            width: 1,
+            height: 1,
+        },
+    }
 }
 
 fn print_help() {
