@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Use crates.io in CI
+        shell: pwsh
+        run: Remove-Item .cargo/config.toml -ErrorAction SilentlyContinue
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install nsis --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) { throw "NSIS not found" }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches.Groups[1].Value
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DAPP_VERSION=$version" "installer\dhcp-lens.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dhcp-packet-analyzer-windows
+          path: DHCP-Packet-Analyzer-Setup-*.exe
+          if-no-files-found: error

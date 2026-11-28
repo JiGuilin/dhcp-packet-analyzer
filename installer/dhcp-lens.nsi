@@ -6,7 +6,9 @@ SetCompressorDictSize 64
 !include "x64.nsh"
 
 !define APP_NAME "DHCP 数据包分析"
-!define APP_VERSION "1.0.2"
+!ifndef APP_VERSION
+  !define APP_VERSION "1.0.2"
+!endif
 !define APP_PUBLISHER "DHCP Packet Analyzer"
 !define APP_EXE "dhcp-lens.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DHCPLens"
@@ -18,7 +20,7 @@ InstallDirRegKey HKLM "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel admin
 BrandingText "${APP_NAME} v${APP_VERSION}"
 
-VIProductVersion "1.0.2.0"
+VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "CompanyName" "${APP_PUBLISHER}"

@@ -2,9 +2,14 @@
   <img src="assets/logo-256.png" width="96" alt="DHCP 数据包分析 logo">
 </p>
 
+[![CI](https://github.com/JiGuilin/dhcp-packet-analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/JiGuilin/dhcp-packet-analyzer/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/JiGuilin/dhcp-packet-analyzer)](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest)
+
 # DHCP 数据包分析
 
 > 当前版本 **v1.0.2** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
+
+**下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest)
 
 ![界面总览](docs/screenshot-demo.png)
 
@@ -253,6 +258,22 @@ dhcp-lens/
 - **界面用 egui/eframe**：单 exe、无 WebView、无运行时依赖，字体从系统加载（微软雅黑/苹方/Noto CJK）。
 
 ---
+
+## CI / 自动发布
+
+仓库包含两个 GitHub Actions 工作流：
+
+- `.github/workflows/ci.yml`：push / PR 自动跑 `cargo test`、`cargo build --release`，并用 NSIS 构建安装包，上传 Actions artifact。
+- `.github/workflows/release.yml`：推送 `v*` tag 时自动构建并发布 GitHub Release（安装包、免安装包、源码包、SHA256）。
+
+发版流程：
+
+1. 修改 `Cargo.toml` 里的 `version`；
+2. 提交；
+3. 打 tag：`git tag vX.Y.Z`；
+4. 推送 tag：`git push origin vX.Y.Z`。
+
+安装包脚本里的默认版本只用于本地构建，CI 会用 tag 版本自动覆盖。
 
 ## 开发与测试
 
