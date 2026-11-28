@@ -8,6 +8,7 @@ fn main() {
         res.set_icon("assets/dhcp-lens.ico");
         res.set("ProductName", "DHCP Packet Analyzer");
         res.set("FileDescription", "DHCP packet analyzer");
+        res.set("CompanyName", "DHCP Packet Analyzer");
         res.set("FileVersion", &format!("{version}.0"));
         res.set("ProductVersion", &version);
         res.set("LegalCopyright", "MIT License");

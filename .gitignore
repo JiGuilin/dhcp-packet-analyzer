@@ -5,6 +5,8 @@
 /DHCP-*-Setup-*.exe
 npcap-*.exe
 /SHA256SUMS.txt
+/ji_guilin.cer
+/ji_guilin.pem
 
 # 本地编辑器/系统文件
 .DS_Store

@@ -9,7 +9,7 @@
 
 > 当前版本 **v1.0.2** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
 
-**下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest)
+**下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest) · [Code signing policy](#code-signing-policy)
 
 ![界面总览](docs/screenshot-demo.png)
 
@@ -261,10 +261,28 @@ dhcp-lens/
 
 ## CI / 自动发布
 
-仓库包含两个 GitHub Actions 工作流：
+仓库包含三个 GitHub Actions 工作流：
 
 - `.github/workflows/ci.yml`：push / PR 自动跑 `cargo test`、`cargo build --release`，并用 NSIS 构建安装包，上传 Actions artifact。
-- `.github/workflows/release.yml`：推送 `v*` tag 时自动构建并发布 GitHub Release（安装包、免安装包、源码包、SHA256）。
+- `.github/workflows/release.yml`：推送 `v*` tag 时构建并发布 GitHub Release。配置了 SignPath 变量后会先签名再发布；未配置时发布未签名版。
+- `.github/workflows/sign-test.yml`：手动运行，构建安装包并用 SignPath 测试证书签名，产物只上传到 Actions artifact，不创建 Release。
+
+SignPath 配置（仓库 Settings → Secrets and variables → Actions）：
+
+Variables：
+
+- `SIGNPATH_ORGANIZATION_ID`
+- `SIGNPATH_PROJECT_SLUG`
+- `SIGNPATH_TEST_SIGNING_POLICY_SLUG`
+- `SIGNPATH_TEST_ARTIFACT_CONFIG_SLUG`
+- `SIGNPATH_RELEASE_SIGNING_POLICY_SLUG`
+- `SIGNPATH_RELEASE_ARTIFACT_CONFIG_SLUG`
+
+Secret：
+
+- `SIGNPATH_API_TOKEN`
+
+测试流程：先在 SignPath 里创建项目/证书/签名策略，填好 `SIGNPATH_TEST_*` 变量，然后手动运行 **SignPath Test**，从 Actions 下载签名后的安装包验证。正式发布时把 `SIGNPATH_RELEASE_*` 指向 Foundation 证书对应的策略即可。
 
 发版流程：
 
@@ -341,6 +359,15 @@ Get-Service npcap
 - 公司内网下载失败：点「打开官网」手动下载，再点「选择本地安装包」。
 
 ---
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [@JiGuilin](https://github.com/JiGuilin)
+- Approvers: [@JiGuilin](https://github.com/JiGuilin) — every signing request requires explicit approval.
+- Signed artifacts: Windows installer `DHCP-Packet-Analyzer-Setup-*.exe`, built by GitHub Actions from this repository. Only CI-built artifacts are submitted for signing.
+- Privacy: This program does not collect telemetry. It will not transfer any information to other networked systems unless specifically requested by the user (for example, downloading the optional Npcap driver from npcap.com).
 
 ## 已知限制
 

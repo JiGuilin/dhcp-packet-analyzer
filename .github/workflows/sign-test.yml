@@ -1,0 +1,94 @@
+name: SignPath Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_TEST_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_TEST_SIGNING_POLICY_SLUG }}
+      SIGNPATH_TEST_ARTIFACT_CONFIG_SLUG: ${{ vars.SIGNPATH_TEST_ARTIFACT_CONFIG_SLUG }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Use crates.io in CI
+        shell: pwsh
+        run: Remove-Item .cargo/config.toml -ErrorAction SilentlyContinue
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $meta = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+          $version = $meta.Matches.Groups[1].Value
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Check SignPath variables
+        shell: pwsh
+        run: |
+          if (-not $env:SIGNPATH_ORGANIZATION_ID) { throw "Missing variable SIGNPATH_ORGANIZATION_ID" }
+          if (-not $env:SIGNPATH_PROJECT_SLUG) { throw "Missing variable SIGNPATH_PROJECT_SLUG" }
+          if (-not $env:SIGNPATH_TEST_SIGNING_POLICY_SLUG) { throw "Missing variable SIGNPATH_TEST_SIGNING_POLICY_SLUG" }
+          if (-not $env:SIGNPATH_TEST_ARTIFACT_CONFIG_SLUG) { throw "Missing variable SIGNPATH_TEST_ARTIFACT_CONFIG_SLUG" }
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install nsis --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) { throw "NSIS not found" }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DAPP_VERSION=$env:APP_VERSION" "installer\dhcp-lens.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+
+      - name: Upload unsigned installer
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: DHCP-Packet-Analyzer-Setup-${{ env.APP_VERSION }}.exe
+          archive: false
+
+      - name: Sign installer with test certificate
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_TEST_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_TEST_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed
+          skip-decompress: true
+
+      - name: Upload signed installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-installer
+          path: signed/*.exe
+          if-no-files-found: error

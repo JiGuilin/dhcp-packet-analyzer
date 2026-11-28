@@ -21,11 +21,11 @@ RequestExecutionLevel admin
 BrandingText "${APP_NAME} v${APP_VERSION}"
 
 VIProductVersion "${APP_VERSION}.0"
-VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
+VIAddVersionKey /LANG=2052 "ProductName" "DHCP Packet Analyzer"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "CompanyName" "${APP_PUBLISHER}"
-VIAddVersionKey /LANG=2052 "FileDescription" "DHCP 数据包分析工具安装程序"
-VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
+VIAddVersionKey /LANG=2052 "FileDescription" "DHCP Packet Analyzer installer"
+VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}.0"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "MIT License"
 
 !define MUI_ICON "..\assets\dhcp-lens.ico"
