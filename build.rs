@@ -3,10 +3,13 @@ fn main() {
 
     #[cfg(windows)]
     {
+        let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
         let mut res = winres::WindowsResource::new();
         res.set_icon("assets/dhcp-lens.ico");
         res.set("ProductName", "DHCP Lens");
         res.set("FileDescription", "DHCP capture analyzer");
+        res.set("FileVersion", &format!("{version}.0"));
+        res.set("ProductVersion", &version);
         res.set("LegalCopyright", "MIT License");
         if let Err(err) = res.compile() {
             println!("cargo:warning=无法写入 exe 图标资源：{err}");
