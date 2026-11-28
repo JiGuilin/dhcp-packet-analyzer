@@ -215,7 +215,7 @@ fn load_api() -> Result<PcapApi, String> {
     }
 
     Err(format!(
-        "找不到抓包驱动（wpcap.dll 未加载）。\n安装 Npcap 后点右上角「刷新」：https://npcap.com（默认安装即可，程序会同时查找 System32\\Npcap 和 WinPcap 兼容模式）。\n已安装仍失败：检查服务是否在运行（管理员执行 `net start npcap`），并用管理员身份运行本程序。\n不想装驱动：点「演示」，或打开 pcap 文件。\n（{last_err}）"
+        "找不到抓包驱动（wpcap.dll 未加载）。\n安装 Npcap 后点右上角「刷新」：https://npcap.com（默认安装即可，程序会同时查找 System32\\Npcap 和 WinPcap 兼容模式）。\n已安装仍失败：检查服务是否在运行（管理员执行 `net start npcap`），并用管理员身份运行本程序。\n不想装驱动：点「看演示数据」，或打开 pcap 文件。\n（{last_err}）"
     ))
 }
 

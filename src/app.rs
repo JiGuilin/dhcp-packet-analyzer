@@ -335,7 +335,7 @@ impl App {
         let Some(iface) = self.interfaces.get(self.iface_idx) else {
             self.show_npcap_wizard = true;
             self.capture_error = Some(
-                "没有可用的网卡：抓包驱动可能未安装。已为你打开安装引导；也可以点「演示」/「打开 pcap」。"
+                "没有可用的网卡：抓包驱动可能未安装。已为你打开安装引导；也可以点中间的「看演示数据」/「打开 pcap 文件」。"
                     .to_string(),
             );
             return;
@@ -996,12 +996,6 @@ impl App {
                     }
 
                     ui.separator();
-                    if ui.button("打开 pcap").clicked() {
-                        self.open_file_dialog();
-                    }
-                    if ui.button("演示").clicked() {
-                        self.load_demo();
-                    }
                     if ui.button("清空").clicked() {
                         self.clear_all();
                     }
@@ -1182,7 +1176,7 @@ impl App {
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new("点顶部「演示」可以立即看到 6 个典型场景。")
+                                    RichText::new("点中间的「看演示数据」可以立即看到 6 个典型场景。")
                                         .size(11.0)
                                         .color(FAINT),
                                 );
@@ -2463,7 +2457,7 @@ impl App {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Windows 实时抓包需要 Npcap。启动时会自动检测；缺驱动会弹出安装引导，可以一键从 npcap.com 下载官方安装包（受 Npcap 许可证限制，安装包不能打进 exe）。安装后需要管理员权限才能抓包。\n开始抓包后一直没有客户端：先看顶部「网卡 N 帧」；如果帧数在涨但 DHCP 是 0，点「重新获取 IP」触发一次（会短暂断网）。\n不想装驱动：直接点「演示」，或把 Wireshark/tcpdump 抓到的 .pcap 文件拖进来分析。",
+                            "Windows 实时抓包需要 Npcap。启动时会自动检测；缺驱动会弹出安装引导，可以一键从 npcap.com 下载官方安装包（受 Npcap 许可证限制，安装包不能打进 exe）。安装后需要管理员权限才能抓包。\n开始抓包后一直没有客户端：先看顶部「网卡 N 帧」；如果帧数在涨但 DHCP 是 0，点中间的「重新获取 IP」触发一次（会短暂断网）。\n不想装驱动：直接点中间「看演示数据」，或把 Wireshark/tcpdump 抓到的 .pcap 文件拖进来分析。",
                         )
                         .size(11.5)
                         .color(MUTED),

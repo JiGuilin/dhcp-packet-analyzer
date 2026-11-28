@@ -38,7 +38,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 | **打开 pcap 文件** | 已经用 Wireshark / tcpdump 抓好了包 | 不需要，纯离线分析 |
 | **内置演示数据** | 第一次打开、给别人演示、教学 | 不需要，零依赖 |
 
-没有装 Npcap、没有网卡也没关系：点 **「演示」** 立刻能看到 6 个典型场景（正常 / 卡 OFFER / 卡 ACK / NAK / 地址冲突 / 续租）。
+没有装 Npcap、没有网卡也没关系：点 **「看演示数据」** 立刻能看到 6 个典型场景（正常 / 卡 OFFER / 卡 ACK / NAK / 地址冲突 / 续租）。
 
 ---
 
@@ -53,7 +53,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 3. 在客户端复现问题：拔插网线、禁用/启用网卡、`ipconfig /release` + `ipconfig /renew`。
 4. 看左侧列表里红色的客户端，中间的流程图会标出卡点。
 
-> 不想装驱动：直接点 **「演示」**，或点 **「打开 pcap」** 选择 Wireshark 保存的 `.pcap` 文件，也可以把文件直接拖进窗口。
+> 不想装驱动：直接点 **「看演示数据」**，或点 **「打开 pcap 文件」** 选择 Wireshark 保存的 `.pcap` 文件，也可以把文件直接拖进窗口。
 
 > **为什么安装包没有直接内置在 exe 里？**
 > Npcap 的许可证明确写着 “may not be redistributed or used in other software without special permission”，免费版还默认限 5 台设备。把安装包打进 exe 属于再分发，所以本工具采用“应用内一键从官网下载”的方式；如果你所在公司有 **Npcap OEM Redistribution License**，可以替换成内置 OEM 安装包并静默安装。
