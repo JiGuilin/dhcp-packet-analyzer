@@ -45,14 +45,14 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([1200.0, 700.0])
             .with_icon(load_icon())
             .with_title(format!(
-                "DHCP 透视镜 v{} · 抓包诊断",
+                "DHCP 数据包分析 v{} · 抓包诊断",
                 env!("CARGO_PKG_VERSION")
             )),
         ..Default::default()
     };
 
     eframe::run_native(
-        "DHCP 透视镜",
+        "DHCP 数据包分析",
         options,
         Box::new(move |cc| Box::new(app::App::new(cc, start))),
     )
@@ -79,7 +79,7 @@ fn load_icon() -> eframe::egui::IconData {
 }
 
 fn print_help() {
-    println!("DHCP 透视镜 v{} - DHCP 抓包分析工具", env!("CARGO_PKG_VERSION"));
+    println!("DHCP 数据包分析 v{} - DHCP 抓包分析工具", env!("CARGO_PKG_VERSION"));
     println!();
     println!("用法：");
     println!("  dhcp-lens                    启动界面（空状态，选网卡开始抓包）");

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo-256.png" width="96" alt="DHCP 透视镜 logo">
+  <img src="assets/logo-256.png" width="96" alt="DHCP 数据包分析 logo">
 </p>
 
-# DHCP 透视镜 · dhcp-lens
+# DHCP 数据包分析
 
 > 当前版本 **v1.0.2** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
 
@@ -18,7 +18,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 - 服务器说地址池正常，客户端说拿不到地址，中间是谁把包丢了？
 - 跨网段、走中继的场景，giaddr、VLAN、单播回程到底哪一环断了？
 
-**DHCP 透视镜**把 UDP 67/68 的报文按客户端自动重组，画成四步流程图：
+**DHCP 数据包分析**把 UDP 67/68 的报文按客户端自动重组，画成四步流程图：
 
 **DISCOVER → OFFER → REQUEST → ACK**
 
@@ -50,10 +50,10 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 
 ### 方式一：安装包（推荐给最终用户）
 
-直接运行 **`DHCP-Lens-Setup-1.0.2.exe`**：
+直接运行 **`DHCP-Packet-Analyzer-Setup-1.0.2.exe`**：
 
-- 安装到 `C:\Program Files\DHCP Lens`；
-- 自动创建开始菜单、桌面快捷方式，以及「DHCP 透视镜（管理员）」快捷方式（实时抓包用）；
+- 安装到 `C:\Program Files\DHCP Packet Analyzer`；
+- 自动创建开始菜单、桌面快捷方式，以及「DHCP 数据包分析（管理员）」快捷方式（实时抓包用）；
 - 控制面板可正常卸载；
 - **不包含 Npcap**（许可证禁止再分发），首次启动由程序引导下载或选择本地安装包；
 - 安装包未做代码签名，Windows SmartScreen 提示时点 **「更多信息 → 仍要运行」**。
@@ -63,7 +63,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 ```bash
 cargo build --release
 makensis installer\dhcp-lens.nsi
-# 输出：DHCP-Lens-Setup-1.0.2.exe
+# 输出：DHCP-Packet-Analyzer-Setup-1.0.2.exe
 ```
 
 ### 方式二：免安装运行（zip）

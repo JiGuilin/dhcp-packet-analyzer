@@ -1,4 +1,4 @@
-"""生成 DHCP 透视镜的 logo 和 Windows 图标。
+"""生成 DHCP 数据包分析的 logo 和 Windows 图标。
 
 用法（需要 Pillow）：
     python tools/make_icon.py

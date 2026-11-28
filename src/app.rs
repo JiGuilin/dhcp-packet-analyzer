@@ -871,7 +871,7 @@ impl App {
                     }
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("DHCP 透视镜").size(18.0).strong().color(TEXT));
+                        ui.label(RichText::new("DHCP 数据包分析").size(18.0).strong().color(TEXT));
                         ui.label(
                             RichText::new(format!(
                                 "抓包 · DORA 流程图 · 一眼看出卡在哪一步   ·   v{}",

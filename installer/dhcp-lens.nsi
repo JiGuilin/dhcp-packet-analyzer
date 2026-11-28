@@ -5,15 +5,15 @@ SetCompressorDictSize 64
 !include "MUI2.nsh"
 !include "x64.nsh"
 
-!define APP_NAME "DHCP 透视镜"
+!define APP_NAME "DHCP 数据包分析"
 !define APP_VERSION "1.0.2"
-!define APP_PUBLISHER "DHCP Lens"
+!define APP_PUBLISHER "DHCP Packet Analyzer"
 !define APP_EXE "dhcp-lens.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DHCPLens"
 
 Name "${APP_NAME} ${APP_VERSION}"
-OutFile "..\DHCP-Lens-Setup-${APP_VERSION}.exe"
-InstallDir "$PROGRAMFILES64\DHCP Lens"
+OutFile "..\DHCP-Packet-Analyzer-Setup-${APP_VERSION}.exe"
+InstallDir "$PROGRAMFILES64\DHCP Packet Analyzer"
 InstallDirRegKey HKLM "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel admin
 BrandingText "${APP_NAME} v${APP_VERSION}"
@@ -22,7 +22,7 @@ VIProductVersion "1.0.2.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "CompanyName" "${APP_PUBLISHER}"
-VIAddVersionKey /LANG=2052 "FileDescription" "DHCP 抓包分析工具安装程序"
+VIAddVersionKey /LANG=2052 "FileDescription" "DHCP 数据包分析工具安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "MIT License"
 
@@ -30,7 +30,7 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "MIT License"
 !define MUI_UNICON "..\assets\dhcp-lens.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "启动 DHCP 透视镜（管理员权限）"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 DHCP 数据包分析（管理员权限）"
 !define MUI_FINISHPAGE_TEXT "安装完成。$\r$\n$\r$\n首次启动会自动检测 Npcap 抓包驱动；如果没有安装，程序内会引导你从官网下载。$\r$\n实时抓包需要管理员权限。"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -46,7 +46,7 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "MIT License"
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "DHCP 透视镜仅支持 64 位 Windows。"
+    MessageBox MB_ICONSTOP "DHCP 数据包分析仅支持 64 位 Windows。"
     Abort
   ${EndIf}
   SetRegView 64

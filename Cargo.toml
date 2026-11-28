@@ -2,7 +2,7 @@
 name = "dhcp-lens"
 version = "1.0.2"
 edition = "2021"
-description = "DHCP 抓包分析 / DORA 流程图诊断工具"
+description = "DHCP 数据包分析 / DORA 流程图诊断工具"
 license = "MIT"
 
 [dependencies]
