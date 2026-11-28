@@ -1168,18 +1168,6 @@ impl App {
                                     .size(10.5)
                                     .color(FAINT),
                                 );
-                            } else {
-                                ui.label(
-                                    RichText::new("还没有客户端会话")
-                                        .size(12.0)
-                                        .color(MUTED),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("点中间的「看演示数据」可以立即看到 6 个典型场景。")
-                                        .size(11.0)
-                                        .color(FAINT),
-                                );
                             }
                             return;
                         }
@@ -2315,7 +2303,7 @@ fn draw_empty_state(ui: &mut Ui, live: Option<(u64, u64)>) -> Option<CenterActio
             ui.label(RichText::new("还没有数据").size(24.0).strong().color(TEXT));
             ui.add_space(4.0);
             ui.label(
-                RichText::new("选一张网卡开始抓包，或直接使用演示数据 / pcap 文件。")
+                RichText::new("先选一张网卡，点「开始抓包」。")
                     .size(12.5)
                     .color(MUTED),
             );
