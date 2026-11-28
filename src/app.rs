@@ -873,10 +873,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("DHCP 数据包分析").size(18.0).strong().color(TEXT));
                         ui.label(
-                            RichText::new(format!(
-                                "抓包 · DORA 流程图 · 一眼看出卡在哪一步   ·   v{}",
-                                env!("CARGO_PKG_VERSION")
-                            ))
+                            RichText::new("抓包 · DORA 流程图 · 一眼看出卡在哪一步")
                                 .size(11.0)
                                 .color(MUTED),
                         );
