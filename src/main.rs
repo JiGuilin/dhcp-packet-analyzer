@@ -5,7 +5,10 @@ mod app;
 mod capture;
 mod demo;
 mod dhcp;
+mod net;
 mod report;
+mod tcp;
+mod tftp;
 
 use std::path::PathBuf;
 

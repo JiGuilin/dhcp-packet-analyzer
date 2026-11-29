@@ -13,13 +13,19 @@ use eframe::egui::{
 use eframe::epaint::Shape;
 use sha2::{Digest, Sha256};
 
-use crate::analysis::{Flow, FlowStatus, Step, StepState, STUCK_AFTER_SECS};
+use crate::analysis::{
+    analyze_http, analyze_tftp, boot_info, boot_url, diagnose_http, diagnose_tftp, human_bytes,
+    BootInfo, Flow, FlowStatus, HttpSession, HttpState, Severity, Step, StepState, TftpSession,
+    TftpState, STUCK_AFTER_SECS,
+};
 use crate::capture::{self, now_epoch, CaptureEvent, IfaceInfo, LiveCapture};
 use crate::demo;
 use crate::dhcp::{
     format_clock, human_duration, mac_str, option_name, option_value, DhcpPacket, MsgType,
 };
 use crate::report;
+use crate::tcp::TcpPacket;
+use crate::tftp::TftpPacket;
 
 mod theme {
     use eframe::egui::Color32;
@@ -93,6 +99,10 @@ struct LocalInstaller {
 
 pub struct App {
     packets: Vec<DhcpPacket>,
+    tftp_packets: Vec<TftpPacket>,
+    tftp_sessions: Vec<TftpSession>,
+    http_packets: Vec<TcpPacket>,
+    http_sessions: Vec<HttpSession>,
     flows: Vec<Flow>,
     selected_mac: Option<[u8; 6]>,
     selected_step: Option<Step>,
@@ -134,6 +144,10 @@ impl App {
 
         let mut app = Self {
             packets: Vec::new(),
+            tftp_packets: Vec::new(),
+            tftp_sessions: Vec::new(),
+            http_packets: Vec::new(),
+            http_sessions: Vec::new(),
             flows: Vec::new(),
             selected_mac: None,
             selected_step: None,
@@ -177,19 +191,29 @@ impl App {
     fn current_now(&self) -> f64 {
         match self.mode {
             Mode::Live => now_epoch(),
-            _ => self
-                .packets
-                .iter()
-                .map(|p| p.ts)
-                .fold(f64::MIN, f64::max)
-                .max(0.0)
-                + 60.0,
+            _ => {
+                let last = self
+                    .packets
+                    .iter()
+                    .map(|p| p.ts)
+                    .chain(self.tftp_packets.iter().map(|p| p.ts))
+                    .chain(self.http_packets.iter().map(|p| p.ts))
+                    .fold(f64::MIN, f64::max);
+                last.max(0.0) + 60.0
+            }
         }
     }
 
     fn rebuild(&mut self, force_select: bool) {
         let now = self.current_now();
-        self.flows = crate::analysis::analyze_flows(&self.packets, now);
+        self.tftp_sessions = analyze_tftp(&self.tftp_packets);
+        self.http_sessions = analyze_http(&self.http_packets);
+        self.flows = crate::analysis::analyze_flows(
+            &self.packets,
+            &self.tftp_sessions,
+            &self.http_sessions,
+            now,
+        );
         self.last_analyze = Instant::now();
         self.dirty = false;
 
@@ -496,7 +520,10 @@ impl App {
 
     fn load_demo(&mut self) {
         self.stop_capture();
-        self.packets = demo::demo_packets(now_epoch());
+        let base = now_epoch();
+        self.packets = demo::demo_packets(base);
+        self.tftp_packets = demo::demo_tftp(base);
+        self.http_packets = demo::demo_http(base);
         self.mode = Mode::Demo;
         self.source_label = "内置演示数据".to_string();
         self.capture_error = None;
@@ -510,14 +537,19 @@ impl App {
         {
             self.select_flow(flow);
         }
-        self.toast("已加载演示数据：6 个典型场景");
+        self.toast("已加载演示数据：7 个典型场景");
     }
 
     fn load_file(&mut self, path: PathBuf) {
         match capture::load_capture_file(&path) {
-            Ok(packets) => {
+            Ok(capture) => {
                 self.stop_capture();
-                self.packets = packets;
+                let dhcp_count = capture.dhcp.len();
+                let tftp_count = capture.tftp.len();
+                let tcp_count = capture.tcp.len();
+                self.packets = capture.dhcp;
+                self.tftp_packets = capture.tftp;
+                self.http_packets = capture.tcp;
                 self.mode = Mode::File;
                 self.source_label = format!(
                     "文件 · {}",
@@ -527,7 +559,9 @@ impl App {
                 );
                 self.capture_error = None;
                 self.rebuild(true);
-                self.toast(format!("已加载 {} 个 DHCP 报文", self.packets.len()));
+                self.toast(format!(
+                    "已加载 {dhcp_count} 个 DHCP 报文、{tftp_count} 个 TFTP 报文、{tcp_count} 个 TCP 报文"
+                ));
             }
             Err(e) => self.toast(format!("打开失败：{e}")),
         }
@@ -544,7 +578,7 @@ impl App {
     }
 
     fn export_report(&mut self) {
-        if self.flows.is_empty() {
+        if self.flows.is_empty() && self.tftp_sessions.is_empty() {
             self.toast("没有可导出的数据");
             return;
         }
@@ -557,7 +591,9 @@ impl App {
             .add_filter("Markdown", &["md"])
             .save_file()
         {
-            let text = report::build_report(&self.flows, &self.source_label);
+            let now = self.current_now();
+            let text =
+                report::build_report(&self.flows, &self.tftp_sessions, &self.source_label, now);
             match std::fs::write(&path, text) {
                 Ok(_) => self.toast(format!("报告已保存：{}", path.display())),
                 Err(e) => self.toast(format!("保存失败：{e}")),
@@ -566,8 +602,8 @@ impl App {
     }
 
     fn save_pcap_dialog(&mut self) {
-        if self.packets.is_empty() {
-            self.toast("没有可保存的 DHCP 报文");
+        if self.packets.is_empty() && self.tftp_packets.is_empty() {
+            self.toast("没有可保存的报文");
             return;
         }
         let default = format!(
@@ -577,14 +613,11 @@ impl App {
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name(&default)
             .add_filter("pcap", &["pcap"])
-            .set_title("保存 DHCP 报文（只含 UDP 67/68）")
+            .set_title("保存 DHCP + TFTP 报文")
             .save_file()
         {
-            match capture::save_pcap(&path, &self.packets) {
-                Ok(n) => self.toast(format!(
-                    "已保存 {n} 个 DHCP 报文：{}",
-                    path.display()
-                )),
+            match capture::save_pcap(&path, &self.packets, &self.tftp_packets) {
+                Ok(n) => self.toast(format!("已保存 {n} 个报文：{}", path.display())),
                 Err(e) => self.toast(format!("保存失败：{e}")),
             }
         }
@@ -593,6 +626,10 @@ impl App {
     fn clear_all(&mut self) {
         self.stop_capture();
         self.packets.clear();
+        self.tftp_packets.clear();
+        self.tftp_sessions.clear();
+        self.http_packets.clear();
+        self.http_sessions.clear();
         self.flows.clear();
         self.selected_mac = None;
         self.selected_step = None;
@@ -611,8 +648,16 @@ impl App {
         let mut error = None;
         for ev in events {
             match ev {
-                CaptureEvent::Packet(p) => {
+                CaptureEvent::Dhcp(p) => {
                     self.packets.push(*p);
+                    added += 1;
+                }
+                CaptureEvent::Tftp(t) => {
+                    self.tftp_packets.push(*t);
+                    added += 1;
+                }
+                CaptureEvent::Tcp(t) => {
+                    self.http_packets.push(*t);
                     added += 1;
                 }
                 CaptureEvent::Error(e) => {
@@ -1272,6 +1317,7 @@ impl App {
     fn central(&mut self, ctx: &egui::Context) {
         let mut action: Option<CenterAction> = None;
         let mut clicked_step: Option<Step> = None;
+        let now = self.current_now();
 
         egui::CentralPanel::default()
             .frame(
@@ -1284,6 +1330,14 @@ impl App {
             )
             .show(ctx, |ui| {
                 if self.flows.is_empty() {
+                    if !self.tftp_sessions.is_empty() {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                draw_tftp_only(ui, &self.tftp_sessions, now);
+                            });
+                        return;
+                    }
                     let live_stats = self
                         .capture
                         .as_ref()
@@ -1339,6 +1393,16 @@ impl App {
 
                             ui.add_space(10.0);
                             draw_analysis(ui, flow, &mut action);
+
+                            if !flow.tftp.is_empty() {
+                                ui.add_space(10.0);
+                                draw_pxe(ui, flow, now);
+                            }
+
+                            if boot_info(flow).as_ref().and_then(boot_url).is_some() {
+                                ui.add_space(10.0);
+                                draw_http(ui, flow, now);
+                            }
 
                             ui.add_space(8.0);
                             ui.label(
@@ -1637,6 +1701,291 @@ fn draw_flowchart(ui: &mut Ui, flow: &Flow, selected: Option<Step>) -> Option<St
         );
     }
     clicked
+}
+
+fn draw_pxe(ui: &mut Ui, flow: &Flow, now: f64) {
+    let boot = boot_info(flow);
+    card(ui, WHITE, BORDER, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("PXE 启动 · TFTP")
+                    .size(14.0)
+                    .strong()
+                    .color(TEXT),
+            );
+            ui.label(
+                RichText::new(format!("{} 次传输", flow.tftp.len()))
+                    .size(10.5)
+                    .color(FAINT),
+            );
+        });
+
+        if let Some(boot) = &boot {
+            let mut parts = Vec::new();
+            if let Some(server) = &boot.server {
+                parts.push(format!("option 66 = {server}"));
+            }
+            if let Some(file) = &boot.file {
+                parts.push(format!("option 67 = {file}"));
+            }
+            if !parts.is_empty() {
+                ui.label(RichText::new(parts.join("  ·  ")).size(10.5).color(MUTED));
+            }
+        }
+
+        ui.add_space(6.0);
+        for (index, session) in flow.tftp.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+            }
+            draw_tftp_session(ui, session, now, boot.as_ref());
+        }
+    });
+}
+
+fn draw_tftp_session(ui: &mut Ui, session: &TftpSession, now: f64, boot: Option<&BootInfo>) {
+    let state = session.state(now);
+    let (fg, bg) = match state {
+        TftpState::Completed => (GREEN, GREEN_BG),
+        TftpState::Running => (ACCENT, ACCENT_BG),
+        TftpState::NoResponse | TftpState::Failed => (RED, RED_BG),
+    };
+
+    ui.horizontal(|ui| {
+        chip(ui, state.cn(), fg, bg);
+        ui.label(
+            RichText::new(if session.filename.is_empty() {
+                "(未命名文件)"
+            } else {
+                session.filename.as_str()
+            })
+            .size(13.0)
+            .strong()
+            .color(TEXT),
+        );
+    });
+
+    ui.add_space(4.0);
+    let server = if session.server_port == 0 {
+        session.server_ip.to_string()
+    } else {
+        format!("{}:{}", session.server_ip, session.server_port)
+    };
+    ui.label(
+        RichText::new(format!(
+            "服务器 {server}  ·  客户端 {}:{}",
+            session.client_ip, session.client_port
+        ))
+        .size(10.5)
+        .color(MUTED),
+    );
+
+    let size = session.data_bytes as f64 / 1024.0;
+    let total = session.tsize().map(|t| t as f64 / 1024.0);
+    let size_text = match total {
+        Some(total) => format!("{size:.1} / {total:.1} KiB"),
+        None => format!("{size:.1} KiB"),
+    };
+    ui.label(
+        RichText::new(format!(
+            "{}  ·  {} 块  ·  用时 {:.2}s  ·  {:.0} KiB/s",
+            size_text,
+            session.blocks_seen,
+            session.duration(),
+            session.rate_kib()
+        ))
+        .size(10.5)
+        .color(FAINT),
+    );
+
+    if let Some(total) = total {
+        if total > 0.0 {
+            let progress = (size / total).clamp(0.0, 1.0) as f32;
+            ui.add(
+                egui::ProgressBar::new(progress)
+                    .desired_width(f32::INFINITY)
+                    .desired_height(6.0),
+            );
+        }
+    }
+
+    if !session.options.is_empty() {
+        let options = session
+            .options
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join("  ");
+        ui.label(RichText::new(options).size(10.0).color(FAINT));
+    }
+
+    ui.add_space(6.0);
+    for finding in diagnose_tftp(session, now, boot) {
+        let (color, bg) = match finding.severity {
+            Severity::Info => (GREEN, GREEN_BG),
+            Severity::Warn => (AMBER, AMBER_BG),
+            Severity::Error => (RED, RED_BG),
+        };
+        egui::Frame::none()
+            .fill(bg)
+            .rounding(Rounding::same(8.0))
+            .inner_margin(Margin::symmetric(10.0, 6.0))
+            .show(ui, |ui| {
+                ui.label(RichText::new(&finding.title).size(11.5).strong().color(color));
+                if !finding.detail.is_empty() {
+                    ui.label(
+                        RichText::new(&finding.detail)
+                            .size(10.5)
+                            .color(TEXT),
+                    );
+                }
+            });
+        ui.add_space(4.0);
+    }
+}
+
+/// 只有 TFTP、没有 DHCP 的抓包（例如从 PXE 传输中途开始抓）。
+fn draw_tftp_only(ui: &mut Ui, sessions: &[TftpSession], now: f64) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("未发现 DHCP 报文，仅显示 TFTP 会话")
+            .size(13.0)
+            .strong()
+            .color(TEXT),
+    );
+    ui.add_space(8.0);
+    card(ui, WHITE, BORDER, |ui| {
+        for (index, session) in sessions.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+            }
+            draw_tftp_session(ui, session, now, None);
+        }
+    });
+}
+
+fn draw_http(ui: &mut Ui, flow: &Flow, now: f64) {
+    let boot = boot_info(flow);
+    let Some(url) = boot.as_ref().and_then(crate::analysis::boot_url) else {
+        return;
+    };
+
+    card(ui, WHITE, BORDER, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("PXE 启动 · HTTP")
+                    .size(14.0)
+                    .strong()
+                    .color(TEXT),
+            );
+            chip(
+                ui,
+                if url.https { "HTTPS" } else { "HTTP" },
+                ACCENT,
+                ACCENT_BG,
+            );
+            ui.label(
+                RichText::new(format!("{}:{}", url.host, url.port))
+                    .size(10.5)
+                    .color(FAINT),
+            );
+        });
+
+        if let Some(file) = boot.as_ref().and_then(|b| b.file.as_ref()) {
+            ui.label(RichText::new(file).size(10.5).color(MUTED));
+        }
+
+        ui.add_space(6.0);
+        if flow.http.is_empty() {
+            ui.label(
+                RichText::new("DHCP 指定了 HTTP 引导地址，但没有看到对应的 TCP 连接。")
+                    .size(11.0)
+                    .color(AMBER),
+            );
+            ui.label(
+                RichText::new("检查客户端是否支持 HTTP Boot、服务器 80/443 是否可达。")
+                    .size(10.5)
+                    .color(FAINT),
+            );
+            return;
+        }
+
+        for (index, session) in flow.http.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+            }
+            draw_http_session(ui, session, now, boot.as_ref());
+        }
+    });
+}
+
+fn draw_http_session(ui: &mut Ui, session: &HttpSession, now: f64, boot: Option<&BootInfo>) {
+    let state = session.state(now);
+    let (fg, bg) = match state {
+        HttpState::Completed => (GREEN, GREEN_BG),
+        HttpState::Connecting | HttpState::Established => (ACCENT, ACCENT_BG),
+        HttpState::NoResponse | HttpState::Failed => (RED, RED_BG),
+    };
+
+    ui.horizontal(|ui| {
+        chip(ui, state.cn(), fg, bg);
+        ui.label(
+            RichText::new(
+                session
+                    .request_line
+                    .clone()
+                    .unwrap_or_else(|| "TCP 连接".to_string()),
+            )
+            .size(12.5)
+            .strong()
+            .color(TEXT),
+        );
+    });
+
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(format!(
+            "{}:{} → {}:{}  ·  上行 {}  ·  下行 {}",
+            session.client_ip,
+            session.client_port,
+            session.server_ip,
+            session.server_port,
+            human_bytes(session.bytes_up),
+            human_bytes(session.bytes_down)
+        ))
+        .size(10.5)
+        .color(MUTED),
+    );
+
+    if let Some(status) = &session.status_line {
+        ui.label(RichText::new(status).size(10.5).color(FAINT));
+    }
+
+    ui.add_space(6.0);
+    for finding in diagnose_http(session, now, boot) {
+        let (color, bg) = match finding.severity {
+            Severity::Info => (GREEN, GREEN_BG),
+            Severity::Warn => (AMBER, AMBER_BG),
+            Severity::Error => (RED, RED_BG),
+        };
+        egui::Frame::none()
+            .fill(bg)
+            .rounding(Rounding::same(8.0))
+            .inner_margin(Margin::symmetric(10.0, 6.0))
+            .show(ui, |ui| {
+                ui.label(RichText::new(&finding.title).size(11.5).strong().color(color));
+                if !finding.detail.is_empty() {
+                    ui.label(RichText::new(&finding.detail).size(10.5).color(TEXT));
+                }
+            });
+        ui.add_space(4.0);
+    }
 }
 
 fn draw_analysis(ui: &mut Ui, flow: &Flow, action: &mut Option<CenterAction>) {

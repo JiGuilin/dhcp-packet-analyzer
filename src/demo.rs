@@ -1,12 +1,13 @@
 //! 内置演示数据：不装 Npcap、不插网线也能立刻看到工具长什么样。
 //!
-//! 六个典型场景：
+//! 七个典型场景：
 //! 1. 正常拿到地址
 //! 2. 卡在 OFFER（有中继、有重试）
 //! 3. 卡在 ACK
 //! 4. 被 NAK
 //! 5. 地址冲突（DECLINE）
 //! 6. 续租成功
+//! 7. HTTP Boot（PXE 走 HTTP 引导）
 
 use std::net::Ipv4Addr;
 
@@ -431,13 +432,225 @@ pub fn demo_packets(base: f64) -> Vec<DhcpPacket> {
         ));
     }
 
+    // 7) HTTP Boot：PXE-HTTP-07，option 67 是 http:// 地址
+    {
+        let mac = [0x98, 0xFA, 0x9B, 0x10, 0x20, 0x07];
+        let xid = 0x7711_22AB;
+        let ip = Ipv4Addr::new(192, 168, 1, 107);
+        let t = base + 30.0;
+        let mut discover = discover_opts("PXE-HTTP-07", None, mac);
+        discover.retain(|(code, _)| *code != 60);
+        discover.push((60, b"HTTPClient".to_vec()));
+        out.push(mk(
+            t,
+            xid,
+            0,
+            mac,
+            srv,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED,
+            MsgType::Discover,
+            0x8000,
+            discover,
+            Some(30),
+        ));
+        out.push(mk(
+            t + 0.02,
+            xid,
+            0,
+            mac,
+            srv,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED,
+            ip,
+            MsgType::Offer,
+            0,
+            offer_opts(srv, 86400),
+            Some(30),
+        ));
+        out.push(mk(
+            t + 0.05,
+            xid,
+            0,
+            mac,
+            srv,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED,
+            MsgType::Request,
+            0x8000,
+            request_opts("PXE-HTTP-07", srv, ip),
+            Some(30),
+        ));
+        let mut ack = offer_opts(srv, 86400);
+        ack.push((60, b"HTTPClient".to_vec()));
+        ack.push((67, b"http://192.168.1.10/bootx64.efi".to_vec()));
+        out.push(mk(
+            t + 0.07,
+            xid,
+            0,
+            mac,
+            srv,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED,
+            ip,
+            MsgType::Ack,
+            0,
+            ack,
+            Some(30),
+        ));
+    }
+
+    out
+}
+
+/// PXE 阶段的演示数据：一次成功的 TFTP 传输。
+///
+/// 客户端和 DHCP 演示里的第一个场景一致，因此会挂到同一个客户端下。
+pub fn demo_tftp(base: f64) -> Vec<crate::tftp::TftpPacket> {
+    use crate::tftp::{TftpOp, TftpPacket};
+
+    const CLIENT_MAC: [u8; 6] = [0x3C, 0x52, 0x82, 0x1A, 0x2B, 0x01];
+    const SERVER_MAC: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+
+    let client = Ipv4Addr::new(192, 168, 1, 101);
+    let server = Ipv4Addr::new(192, 168, 1, 10);
+    let client_port = 49152u16;
+    let server_port = 51000u16;
+    let start = base - 55.0;
+
+    let mut out = Vec::new();
+
+    let push = |ts: f64, from_client: bool, op: TftpOp| -> TftpPacket {
+        TftpPacket {
+            ts,
+            src_mac: if from_client { CLIENT_MAC } else { SERVER_MAC },
+            dst_mac: if from_client { SERVER_MAC } else { CLIENT_MAC },
+            vlan: None,
+            src_ip: if from_client { client } else { server },
+            dst_ip: if from_client { server } else { client },
+            src_port: if from_client { client_port } else { server_port },
+            dst_port: if from_client { server_port } else { client_port },
+            op,
+            filename: None,
+            mode: None,
+            options: Vec::new(),
+            block: None,
+            payload_len: 0,
+            data: Vec::new(),
+            error: None,
+        }
+    };
+
+    let mut request = push(start, true, TftpOp::Rrq);
+    request.dst_port = 69;
+    request.filename = Some("boot\\x64\\wdsnbp.com".to_string());
+    request.mode = Some("octet".to_string());
+    request.options = vec![
+        ("blksize".to_string(), "1468".to_string()),
+        ("tsize".to_string(), "11696".to_string()),
+    ];
+    out.push(request);
+
+    let mut oack = push(start + 0.012, false, TftpOp::Oack);
+    oack.options = vec![
+        ("blksize".to_string(), "1468".to_string()),
+        ("tsize".to_string(), "11696".to_string()),
+    ];
+    out.push(oack);
+
+    let mut ack0 = push(start + 0.018, true, TftpOp::Ack);
+    ack0.block = Some(0);
+    out.push(ack0);
+
+    let block_size = 1468usize;
+    let total = 11696usize;
+    let mut sent = 0usize;
+    let mut block = 1u16;
+    let mut ts = start + 0.02;
+    while sent < total {
+        let len = (total - sent).min(block_size);
+        let mut data = push(ts, false, TftpOp::Data);
+        data.block = Some(block);
+        data.payload_len = len;
+        data.data = vec![0u8; len];
+        out.push(data);
+
+        let mut ack = push(ts + 0.004, true, TftpOp::Ack);
+        ack.block = Some(block);
+        out.push(ack);
+
+        sent += len;
+        block += 1;
+        ts += 0.012;
+    }
+
+    out
+}
+
+/// HTTP Boot 演示：TCP 三次握手 + GET + 200。
+pub fn demo_http(base: f64) -> Vec<crate::tcp::TcpPacket> {
+    use crate::tcp::{TcpPacket, FLAG_ACK, FLAG_FIN, FLAG_SYN};
+
+    const CLIENT_MAC: [u8; 6] = [0x98, 0xFA, 0x9B, 0x10, 0x20, 0x07];
+    const SERVER_MAC: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+
+    let client = Ipv4Addr::new(192, 168, 1, 107);
+    let server = Ipv4Addr::new(192, 168, 1, 10);
+    let client_port = 49200u16;
+    let start = base - 25.0;
+
+    let mut out = Vec::new();
+    let mut push = |ts: f64,
+                    from_client: bool,
+                    flags: u8,
+                    payload_len: usize,
+                    head: &[u8]| {
+        out.push(TcpPacket {
+            ts,
+            src_mac: if from_client { CLIENT_MAC } else { SERVER_MAC },
+            src_ip: if from_client { client } else { server },
+            dst_ip: if from_client { server } else { client },
+            src_port: if from_client { client_port } else { 80 },
+            dst_port: if from_client { 80 } else { client_port },
+            flags,
+            payload_len,
+            head: head.to_vec(),
+        });
+    };
+
+    push(start, true, FLAG_SYN, 0, b"");
+    push(start + 0.001, false, FLAG_SYN | FLAG_ACK, 0, b"");
+    push(start + 0.002, true, FLAG_ACK, 0, b"");
+    push(
+        start + 0.004,
+        true,
+        FLAG_ACK | 0x08,
+        62,
+        b"GET /bootx64.efi HTTP/1.1\r\nHost: 192.168.1.10\r\n\r\n",
+    );
+    push(
+        start + 0.020,
+        false,
+        FLAG_ACK | 0x08,
+        1024,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n",
+    );
+    push(start + 0.030, true, FLAG_ACK, 0, b"");
+    push(start + 0.040, false, FLAG_FIN | FLAG_ACK, 0, b"");
+    push(start + 0.041, true, FLAG_FIN | FLAG_ACK, 0, b"");
+    push(start + 0.042, false, FLAG_ACK, 0, b"");
+
     out
 }
 
 /// 生成一份可直接用 Wireshark 打开、也能被本工具读取的演示 pcap。
 pub fn write_demo_pcap(path: &std::path::Path) -> Result<(), String> {
-    let packets = demo_packets(crate::capture::now_epoch());
-    crate::capture::save_pcap(path, &packets).map(|_| ())
+    let base = crate::capture::now_epoch();
+    let packets = demo_packets(base);
+    let tftp = demo_tftp(base);
+    crate::capture::save_pcap(path, &packets, &tftp).map(|_| ())
 }
 
 #[cfg(test)]
@@ -445,19 +658,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn demo_has_six_flows() {
+    fn demo_has_seven_flows() {
         let packets = demo_packets(1_700_000_000.0);
         let mut macs: Vec<[u8; 6]> = packets.iter().map(|p| p.client_mac()).collect();
         macs.sort();
         macs.dedup();
-        assert_eq!(macs.len(), 6);
+        assert_eq!(macs.len(), 7);
     }
 
     #[test]
     fn demo_pcap_roundtrip() {
         let path = std::env::temp_dir().join(format!("dhcp-lens-{}.pcap", std::process::id()));
         write_demo_pcap(&path).expect("write demo pcap");
-        let packets = crate::capture::load_capture_file(&path).expect("read demo pcap");
+        let packets = crate::capture::load_capture_file(&path).expect("read demo pcap").dhcp;
         let _ = std::fs::remove_file(&path);
         assert_eq!(packets.len(), demo_packets(1_700_000_000.0).len());
         assert!(packets.iter().all(|p| {
@@ -505,7 +718,7 @@ mod tests {
                     .expect("epb");
             }
         }
-        let packets = crate::capture::load_capture_file(&path).expect("read pcapng");
+        let packets = crate::capture::load_capture_file(&path).expect("read pcapng").dhcp;
         let _ = std::fs::remove_file(&path);
         assert!(!packets.is_empty());
         let first = packets[0].ts;

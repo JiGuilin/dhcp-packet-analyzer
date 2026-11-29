@@ -1,4 +1,4 @@
-﻿Unicode true
+Unicode true
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 
@@ -7,7 +7,7 @@ SetCompressorDictSize 64
 
 !define APP_NAME "DHCP 数据包分析"
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.2"
+  !define APP_VERSION "1.1.0"
 !endif
 !define APP_PUBLISHER "DHCP Packet Analyzer"
 !define APP_EXE "dhcp-lens.exe"

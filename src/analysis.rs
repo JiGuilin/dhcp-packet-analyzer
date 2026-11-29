@@ -11,6 +11,8 @@ use std::net::Ipv4Addr;
 use crate::dhcp::{
     format_clock, human_duration, mac_str, DhcpPacket, MsgType,
 };
+use crate::tftp::{TftpOp, TftpPacket};
+use crate::tcp::{TcpPacket, FLAG_ACK, FLAG_FIN, FLAG_RST, FLAG_SYN};
 
 /// 超过这个时间还没有下一步，就认为“卡住了”。
 pub const STUCK_AFTER_SECS: f64 = 5.0;
@@ -186,6 +188,10 @@ pub struct Flow {
     pub first_ts: f64,
     pub last_ts: f64,
     pub diag: Diagnosis,
+    /// 同一客户端在 PXE 阶段发起的 TFTP 传输。
+    pub tftp: Vec<TftpSession>,
+    /// 同一客户端在 PXE HTTP Boot 阶段发起的 TCP 连接。
+    pub http: Vec<HttpSession>,
 }
 
 impl Flow {
@@ -210,8 +216,664 @@ impl Flow {
     }
 }
 
+// ---------------------------------------------------------------------------
+// TFTP / PXE 会话
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Severity {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TftpState {
+    NoResponse,
+    Running,
+    Completed,
+    Failed,
+}
+
+impl TftpState {
+    pub fn cn(self) -> &'static str {
+        match self {
+            Self::NoResponse => "无响应",
+            Self::Running => "传输中",
+            Self::Completed => "完成",
+            Self::Failed => "失败",
+        }
+    }
+}
+
+/// 一次 TFTP 传输（一个 RRQ 对应一个会话）。
+#[derive(Clone, Debug)]
+pub struct TftpSession {
+    pub client_mac: [u8; 6],
+    pub client_ip: Ipv4Addr,
+    pub client_port: u16,
+    pub server_ip: Ipv4Addr,
+    pub server_port: u16,
+    pub filename: String,
+    pub mode: String,
+    pub options: Vec<(String, String)>,
+    pub start_ts: f64,
+    pub end_ts: f64,
+    pub last_data_ts: f64,
+    pub packets: usize,
+    pub data_bytes: u64,
+    pub blocks_seen: u32,
+    pub max_block: u16,
+    pub retransmits: u32,
+    pub block_size: usize,
+    pub last_data_len: usize,
+    pub completed: bool,
+    pub error: Option<(u16, String)>,
+}
+
+impl TftpSession {
+    pub fn duration(&self) -> f64 {
+        (self.end_ts - self.start_ts).max(0.0)
+    }
+
+    pub fn rate_kib(&self) -> f64 {
+        let secs = self.duration();
+        if secs < 0.001 {
+            0.0
+        } else {
+            self.data_bytes as f64 / 1024.0 / secs
+        }
+    }
+
+    /// OACK/RRQ 里协商的文件总大小。
+    pub fn tsize(&self) -> Option<u64> {
+        self.options
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("tsize"))
+            .and_then(|(_, v)| v.trim().parse().ok())
+    }
+
+    pub fn state(&self, now: f64) -> TftpState {
+        if self.error.is_some() {
+            TftpState::Failed
+        } else if self.completed {
+            TftpState::Completed
+        } else if self.packets <= 1 && (now - self.start_ts).max(0.0) > STUCK_AFTER_SECS {
+            TftpState::NoResponse
+        } else {
+            TftpState::Running
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Finding {
+    pub severity: Severity,
+    pub title: String,
+    pub detail: String,
+}
+
+/// DHCP 里带下来的 PXE 启动信息（option 66 / 67）。
+#[derive(Clone, Debug, Default)]
+pub struct BootInfo {
+    pub server: Option<String>,
+    pub file: Option<String>,
+}
+
+/// 把 TFTP 报文聚合成会话。
+pub fn analyze_tftp(packets: &[TftpPacket]) -> Vec<TftpSession> {
+    let mut sessions: BTreeMap<(Ipv4Addr, u16, Ipv4Addr), TftpSession> = BTreeMap::new();
+    let mut blocks: BTreeMap<(Ipv4Addr, u16, Ipv4Addr), BTreeSet<u16>> = BTreeMap::new();
+
+    for packet in packets {
+        let key = if packet.op.is_request() {
+            Some((packet.src_ip, packet.src_port, packet.dst_ip))
+        } else {
+            sessions
+                .keys()
+                .find(|(client_ip, client_port, server_ip)| {
+                    (*client_ip == packet.dst_ip
+                        && *client_port == packet.dst_port
+                        && *server_ip == packet.src_ip)
+                        || (*client_ip == packet.src_ip
+                            && *client_port == packet.src_port
+                            && *server_ip == packet.dst_ip)
+                })
+                .copied()
+        };
+        let Some(key) = key else {
+            continue;
+        };
+
+        let session = sessions.entry(key).or_insert_with(|| TftpSession {
+            client_mac: packet.src_mac,
+            client_ip: key.0,
+            client_port: key.1,
+            server_ip: key.2,
+            server_port: 0,
+            filename: String::new(),
+            mode: String::new(),
+            options: Vec::new(),
+            start_ts: packet.ts,
+            end_ts: packet.ts,
+            last_data_ts: packet.ts,
+            packets: 0,
+            data_bytes: 0,
+            blocks_seen: 0,
+            max_block: 0,
+            retransmits: 0,
+            block_size: 512,
+            last_data_len: 0,
+            completed: false,
+            error: None,
+        });
+
+        session.packets += 1;
+        session.end_ts = session.end_ts.max(packet.ts);
+
+        if !packet.op.is_request() && session.server_port == 0 {
+            session.server_port = if packet.src_ip == session.server_ip {
+                packet.src_port
+            } else {
+                packet.dst_port
+            };
+        }
+
+        match packet.op {
+            TftpOp::Rrq | TftpOp::Wrq => {
+                session.filename = packet.filename.clone().unwrap_or_default();
+                session.mode = packet.mode.clone().unwrap_or_default();
+                session.options = packet.options.clone();
+                session.block_size = option_usize(&packet.options, "blksize").unwrap_or(512);
+                session.start_ts = packet.ts;
+                session.last_data_ts = packet.ts;
+            }
+            TftpOp::Oack => {
+                for (k, v) in &packet.options {
+                    if !session
+                        .options
+                        .iter()
+                        .any(|(existing, _)| existing.eq_ignore_ascii_case(k))
+                    {
+                        session.options.push((k.clone(), v.clone()));
+                    }
+                }
+                if let Some(size) = option_usize(&packet.options, "blksize") {
+                    session.block_size = size;
+                }
+            }
+            TftpOp::Data => {
+                if let Some(block) = packet.block {
+                    let seen = blocks.entry(key).or_default();
+                    if seen.insert(block) {
+                        session.blocks_seen += 1;
+                        session.data_bytes += packet.payload_len as u64;
+                        session.max_block = session.max_block.max(block);
+                        session.last_data_len = packet.payload_len;
+                        session.last_data_ts = packet.ts;
+                    } else {
+                        session.retransmits += 1;
+                    }
+                }
+                let full_size = session.block_size.max(1);
+                if packet.payload_len < full_size {
+                    session.completed = true;
+                }
+                if let Some(total) = session.tsize() {
+                    if session.data_bytes >= total {
+                        session.completed = true;
+                    }
+                }
+            }
+            TftpOp::Error => {
+                session.error = packet.error.clone();
+            }
+            TftpOp::Ack => {}
+        }
+    }
+
+    let mut out: Vec<TftpSession> = sessions.into_values().collect();
+    out.sort_by(|a, b| {
+        a.start_ts
+            .partial_cmp(&b.start_ts)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+fn option_usize(options: &[(String, String)], name: &str) -> Option<usize> {
+    options
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .and_then(|(_, value)| value.trim().parse().ok())
+}
+
+/// 针对一次 TFTP 传输给出结论、原因和建议。
+pub fn diagnose_tftp(
+    session: &TftpSession,
+    now: f64,
+    boot: Option<&BootInfo>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let state = session.state(now);
+
+    if let Some((code, message)) = &session.error {
+        let detail = if message.trim().is_empty() {
+            crate::tftp::error_text(*code).to_string()
+        } else {
+            format!("{}（{}）", crate::tftp::error_text(*code), message.trim())
+        };
+        findings.push(Finding {
+            severity: Severity::Error,
+            title: format!("TFTP 服务器返回错误 {code}"),
+            detail,
+        });
+    }
+
+    match state {
+        TftpState::NoResponse => findings.push(Finding {
+            severity: Severity::Error,
+            title: "RRQ 没有收到任何响应".to_string(),
+            detail: format!(
+                "{} 秒内服务器没有回 OACK 或 DATA。常见原因：TFTP 服务未启动、防火墙拦了 UDP 69、服务器地址不对。",
+                (now - session.start_ts).max(0.0).round()
+            ),
+        }),
+        TftpState::Running => {
+            let idle = (now - session.last_data_ts).max(0.0);
+            if idle > STUCK_AFTER_SECS && session.packets > 1 {
+                findings.push(Finding {
+                    severity: Severity::Warn,
+                    title: format!("传输停滞 {:.0} 秒", idle),
+                    detail: "已经收到过数据，但之后没有新块。可能是丢包、服务端限速或客户端放弃。"
+                        .to_string(),
+                });
+            }
+        }
+        TftpState::Completed => {
+            let size = human_bytes(session.data_bytes);
+            findings.push(Finding {
+                severity: Severity::Info,
+                title: "TFTP 传输完成".to_string(),
+                detail: format!(
+                    "{}，共 {} 块，用时 {}，平均 {}。",
+                    size,
+                    session.blocks_seen,
+                    human_duration(session.duration()),
+                    rate_text(session.rate_kib())
+                ),
+            });
+            if let Some(total) = session.tsize() {
+                if session.data_bytes < total {
+                    findings.push(Finding {
+                        severity: Severity::Warn,
+                        title: "文件大小不足".to_string(),
+                        detail: format!(
+                            "收到 {}，但 OACK 声明的 tsize 是 {}，文件可能被截断。",
+                            human_bytes(session.data_bytes),
+                            human_bytes(total)
+                        ),
+                    });
+                }
+            }
+        }
+        TftpState::Failed => {}
+    }
+
+    if session.retransmits > 0 {
+        findings.push(Finding {
+            severity: if session.retransmits > 3 {
+                Severity::Warn
+            } else {
+                Severity::Info
+            },
+            title: format!("检测到 {} 次重复块", session.retransmits),
+            detail: "重复块说明 ACK 丢失或网络抖动，重传本身正常，次数过多会明显拖慢启动。"
+                .to_string(),
+        });
+    }
+
+    if let Some(boot) = boot {
+        if let Some(file) = &boot.file {
+            if !session.filename.is_empty() && !session.filename.eq_ignore_ascii_case(file) {
+                findings.push(Finding {
+                    severity: Severity::Warn,
+                    title: "启动文件名与 DHCP 不一致".to_string(),
+                    detail: format!(
+                        "DHCP option 67 是 {}，实际请求的是 {}。检查引导程序和 DHCP 配置。",
+                        file, session.filename
+                    ),
+                });
+            }
+        }
+    }
+
+    findings
+}
+
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn rate_text(kib_per_sec: f64) -> String {
+    if kib_per_sec >= 1024.0 {
+        format!("{:.1} MiB/s", kib_per_sec / 1024.0)
+    } else {
+        format!("{kib_per_sec:.0} KiB/s")
+    }
+}
+
+/// 从 DHCP 报文里取 PXE 启动信息（option 66 / 67）。
+pub fn boot_info(flow: &Flow) -> Option<BootInfo> {
+    flow.packets.iter().rev().find_map(|packet| {
+        let file = packet.option_str(67);
+        let server = packet.option_str(66);
+        if file.is_none() && server.is_none() {
+            None
+        } else {
+            Some(BootInfo { server, file })
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Boot 会话
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HttpState {
+    NoResponse,
+    Connecting,
+    Established,
+    Completed,
+    Failed,
+}
+
+impl HttpState {
+    pub fn cn(self) -> &'static str {
+        match self {
+            Self::NoResponse => "无响应",
+            Self::Connecting => "连接中",
+            Self::Established => "已连接",
+            Self::Completed => "完成",
+            Self::Failed => "失败",
+        }
+    }
+}
+
+/// 一次 HTTP Boot 的 TCP 连接。
+#[derive(Clone, Debug)]
+pub struct HttpSession {
+    pub client_mac: [u8; 6],
+    pub client_ip: Ipv4Addr,
+    pub client_port: u16,
+    pub server_ip: Ipv4Addr,
+    pub server_port: u16,
+    pub start_ts: f64,
+    pub end_ts: f64,
+    pub established: bool,
+    pub closed: bool,
+    pub reset: bool,
+    pub request_line: Option<String>,
+    pub status_line: Option<String>,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+}
+
+impl HttpSession {
+    pub fn duration(&self) -> f64 {
+        (self.end_ts - self.start_ts).max(0.0)
+    }
+
+    pub fn state(&self, now: f64) -> HttpState {
+        if self.reset {
+            HttpState::Failed
+        } else if self.closed && self.established {
+            HttpState::Completed
+        } else if self.established {
+            HttpState::Established
+        } else if (now - self.start_ts).max(0.0) > STUCK_AFTER_SECS {
+            HttpState::NoResponse
+        } else {
+            HttpState::Connecting
+        }
+    }
+
+    pub fn status_code(&self) -> Option<u16> {
+        let line = self.status_line.as_ref()?;
+        let code = line.split_whitespace().nth(1)?;
+        code.parse().ok()
+    }
+}
+
+/// 把 TCP 报文聚合成 HTTP 连接（按 SYN 方向确定客户端）。
+pub fn analyze_http(packets: &[TcpPacket]) -> Vec<HttpSession> {
+    let mut sessions: BTreeMap<(Ipv4Addr, u16, Ipv4Addr, u16), HttpSession> = BTreeMap::new();
+
+    for packet in packets {
+        let key = if packet.flags & FLAG_SYN != 0 && packet.flags & FLAG_ACK == 0 {
+            Some((packet.src_ip, packet.src_port, packet.dst_ip, packet.dst_port))
+        } else {
+            sessions
+                .keys()
+                .find(|(client_ip, client_port, server_ip, server_port)| {
+                    (*client_ip == packet.dst_ip
+                        && *client_port == packet.dst_port
+                        && *server_ip == packet.src_ip
+                        && *server_port == packet.src_port)
+                        || (*client_ip == packet.src_ip
+                            && *client_port == packet.src_port
+                            && *server_ip == packet.dst_ip
+                            && *server_port == packet.dst_port)
+                })
+                .copied()
+        };
+        let Some(key) = key else {
+            continue;
+        };
+
+        let session = sessions.entry(key).or_insert_with(|| HttpSession {
+            client_mac: packet.src_mac,
+            client_ip: key.0,
+            client_port: key.1,
+            server_ip: key.2,
+            server_port: key.3,
+            start_ts: packet.ts,
+            end_ts: packet.ts,
+            established: false,
+            closed: false,
+            reset: false,
+            request_line: None,
+            status_line: None,
+            bytes_up: 0,
+            bytes_down: 0,
+        });
+
+        session.end_ts = session.end_ts.max(packet.ts);
+        if packet.flags & FLAG_SYN != 0 && packet.flags & FLAG_ACK != 0 {
+            session.established = true;
+        }
+        if packet.flags & FLAG_RST != 0 {
+            session.reset = true;
+        }
+        if packet.flags & FLAG_FIN != 0 {
+            session.closed = true;
+        }
+
+        let from_client = packet.src_ip == key.0 && packet.src_port == key.1;
+        if from_client {
+            session.bytes_up += packet.payload_len as u64;
+            if session.request_line.is_none() && !packet.head.is_empty() {
+                if let Some(line) = http_line(&packet.head) {
+                    if is_http_request(&line) {
+                        session.request_line = Some(line);
+                    }
+                }
+            }
+        } else {
+            session.bytes_down += packet.payload_len as u64;
+            if session.status_line.is_none() && packet.head.starts_with(b"HTTP/") {
+                session.status_line = http_line(&packet.head);
+            }
+        }
+    }
+
+    let mut out: Vec<HttpSession> = sessions.into_values().collect();
+    out.sort_by(|a, b| {
+        a.start_ts
+            .partial_cmp(&b.start_ts)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+fn http_line(head: &[u8]) -> Option<String> {
+    let end = head
+        .iter()
+        .position(|&b| b == b'\r' || b == b'\n')
+        .unwrap_or(head.len());
+    if end == 0 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&head[..end]).trim().to_string())
+}
+
+fn is_http_request(line: &str) -> bool {
+    const METHODS: [&str; 7] = ["GET ", "POST ", "HEAD ", "PUT ", "OPTIONS ", "PATCH ", "DELETE "];
+    METHODS.iter().any(|method| line.starts_with(method))
+}
+
+/// 从 option 67 里解析 HTTP 引导 URL。
+pub struct BootUrl {
+    pub https: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+pub fn boot_url(boot: &BootInfo) -> Option<BootUrl> {
+    let file = boot.file.as_deref()?;
+    let (https, rest) = if let Some(rest) = file.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        (true, file.strip_prefix("https://")?)
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (authority, if https { 443 } else { 80 }),
+    };
+    Some(BootUrl {
+        https,
+        host: host.to_string(),
+        port,
+    })
+}
+
+/// 针对一次 HTTP Boot 连接给出结论。
+pub fn diagnose_http(session: &HttpSession, now: f64, boot: Option<&BootInfo>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+
+    match session.state(now) {
+        HttpState::NoResponse => findings.push(Finding {
+            severity: Severity::Error,
+            title: "TCP 握手没有响应".to_string(),
+            detail: format!(
+                "向 {}:{} 发了 SYN，{:.0} 秒内没有 SYN-ACK。检查 HTTP 服务是否启动、防火墙是否放行该端口。",
+                session.server_ip,
+                session.server_port,
+                (now - session.start_ts).max(0.0).round()
+            ),
+        }),
+        HttpState::Failed => findings.push(Finding {
+            severity: Severity::Error,
+            title: "连接被重置".to_string(),
+            detail: "服务器回了 RST。常见原因：端口没监听、WAF/IPS 拦截、URL 路径被拒绝。"
+                .to_string(),
+        }),
+        HttpState::Established if session.status_line.is_none() => findings.push(Finding {
+            severity: Severity::Warn,
+            title: "已建立连接，但没有 HTTP 响应".to_string(),
+            detail: "收到了 SYN-ACK，但没看到状态行。可能是抓包开始得晚，或者服务器处理超时。"
+                .to_string(),
+        }),
+        _ => {}
+    }
+
+    if let Some(status) = session.status_code() {
+        let severity = if status >= 400 {
+            Severity::Error
+        } else if status >= 300 {
+            Severity::Warn
+        } else {
+            Severity::Info
+        };
+        findings.push(Finding {
+            severity,
+            title: format!("HTTP {status}"),
+            detail: session.status_line.clone().unwrap_or_default(),
+        });
+    }
+
+    if let Some(boot) = boot {
+        if let Some(url) = boot_url(boot) {
+            if url.port != session.server_port {
+                findings.push(Finding {
+                    severity: Severity::Warn,
+                    title: "端口与 option 67 不一致".to_string(),
+                    detail: format!(
+                        "URL 指向 {} 端口 {}，实际连接的是 {} 端口 {}。",
+                        url.host, url.port, session.server_ip, session.server_port
+                    ),
+                });
+            } else if let Ok(ip) = url.host.parse::<Ipv4Addr>() {
+                if ip != session.server_ip {
+                    findings.push(Finding {
+                        severity: Severity::Warn,
+                        title: "服务器地址与 option 67 不一致".to_string(),
+                        detail: format!("URL 里是 {ip}，实际连的是 {}。", session.server_ip),
+                    });
+                }
+            }
+        }
+    }
+
+    if findings.is_empty() && session.bytes_down > 0 && session.state(now) == HttpState::Completed
+    {
+        findings.push(Finding {
+            severity: Severity::Info,
+            title: "HTTP 引导文件已传输".to_string(),
+            detail: format!(
+                "{}，用时 {:.2}s。",
+                human_bytes(session.bytes_down),
+                session.duration()
+            ),
+        });
+    }
+
+    findings
+}
+
 /// 把一批报文按客户端归并成会话并做诊断。
-pub fn analyze_flows(packets: &[DhcpPacket], now: f64) -> Vec<Flow> {
+pub fn analyze_flows(
+    packets: &[DhcpPacket],
+    tftp: &[TftpSession],
+    http: &[HttpSession],
+    now: f64,
+) -> Vec<Flow> {
     let mut groups: BTreeMap<[u8; 6], Vec<DhcpPacket>> = BTreeMap::new();
     for p in packets {
         groups.entry(p.client_mac()).or_default().push(p.clone());
@@ -232,6 +894,16 @@ pub fn analyze_flows(packets: &[DhcpPacket], now: f64) -> Vec<Flow> {
             let first_ts = pkts.first().map(|p| p.ts).unwrap_or(now);
             let last_ts = pkts.last().map(|p| p.ts).unwrap_or(now);
             let diag = diagnose(&attempt, now, &mac);
+            let client_tftp: Vec<TftpSession> = tftp
+                .iter()
+                .filter(|s| s.client_mac == mac)
+                .cloned()
+                .collect();
+            let client_http: Vec<HttpSession> = http
+                .iter()
+                .filter(|s| s.client_mac == mac)
+                .cloned()
+                .collect();
             Flow {
                 mac,
                 hostname,
@@ -240,6 +912,8 @@ pub fn analyze_flows(packets: &[DhcpPacket], now: f64) -> Vec<Flow> {
                 first_ts,
                 last_ts,
                 diag,
+                tftp: client_tftp,
+                http: client_http,
             }
         })
         .collect();
@@ -842,7 +1516,7 @@ mod tests {
     #[test]
     fn detects_stuck_offer() {
         let packets = demo::demo_packets(1_700_000_000.0);
-        let flows = analyze_flows(&packets, 1_700_000_100.0);
+        let flows = analyze_flows(&packets, &[], &[], 1_700_000_100.0);
         let stuck = flows
             .iter()
             .find(|f| f.mac_str() == "A4:5E:60:3F:88:02")
@@ -857,7 +1531,7 @@ mod tests {
     #[test]
     fn healthy_flow_has_ack() {
         let packets = demo::demo_packets(1_700_000_000.0);
-        let flows = analyze_flows(&packets, 1_700_000_100.0);
+        let flows = analyze_flows(&packets, &[], &[], 1_700_000_100.0);
         let ok = flows
             .iter()
             .find(|f| f.mac_str() == "3C:52:82:1A:2B:01")
@@ -870,7 +1544,7 @@ mod tests {
     #[test]
     fn nak_is_failure() {
         let packets = demo::demo_packets(1_700_000_000.0);
-        let flows = analyze_flows(&packets, 1_700_000_100.0);
+        let flows = analyze_flows(&packets, &[], &[], 1_700_000_100.0);
         let nak = flows
             .iter()
             .find(|f| f.mac_str() == "00:1A:2B:3C:4D:04")
@@ -889,7 +1563,7 @@ mod tests {
             .filter(|p| p.client_mac_str() == "A4:5E:60:3F:88:02" && p.msg_type == MsgType::Discover)
             .map(|p| p.ts)
             .fold(f64::MIN, f64::max);
-        let flows = analyze_flows(&packets, last_discover + 1.0);
+        let flows = analyze_flows(&packets, &[], &[], last_discover + 1.0);
         let waiting = flows
             .iter()
             .find(|f| f.mac_str() == "A4:5E:60:3F:88:02")

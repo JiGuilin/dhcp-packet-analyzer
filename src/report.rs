@@ -1,9 +1,17 @@
 //! 导出 Markdown 诊断报告。
 
-use crate::analysis::{Flow, FlowStatus, StepState};
+use crate::analysis::{
+    boot_info, boot_url, diagnose_http, diagnose_tftp, human_bytes, BootInfo, Flow, FlowStatus,
+    Severity, StepState, TftpSession,
+};
 use crate::dhcp::format_clock;
 
-pub fn build_report(flows: &[Flow], source: &str) -> String {
+pub fn build_report(
+    flows: &[Flow],
+    tftp_sessions: &[TftpSession],
+    source: &str,
+    now: f64,
+) -> String {
     let mut out = String::new();
     let total_packets: usize = flows.iter().map(|f| f.packets.len()).sum();
     let abnormal = flows
@@ -122,6 +130,49 @@ pub fn build_report(flows: &[Flow], source: &str) -> String {
             out.push('\n');
         }
 
+        if !f.tftp.is_empty() {
+            let boot = boot_info(f);
+            out.push_str("**PXE / TFTP**\n\n");
+            let sessions: Vec<&TftpSession> = f.tftp.iter().collect();
+            push_tftp(&mut out, &sessions, now, boot.as_ref());
+            out.push('\n');
+        }
+
+        if let Some(boot) = boot_info(f) {
+            if boot_url(&boot).is_some() && !f.http.is_empty() {
+                out.push_str("**PXE / HTTP**\n\n");
+                for s in &f.http {
+                    out.push_str(&format!(
+                        "- {} · {}（{}）\n",
+                        s.request_line.as_deref().unwrap_or("TCP 连接"),
+                        s.state(now).cn(),
+                        format_clock(s.start_ts)
+                    ));
+                    out.push_str(&format!(
+                        "  - {}:{} → {}:{}，上行 {}，下行 {}\n",
+                        s.client_ip,
+                        s.client_port,
+                        s.server_ip,
+                        s.server_port,
+                        human_bytes(s.bytes_up),
+                        human_bytes(s.bytes_down)
+                    ));
+                    if let Some(status) = &s.status_line {
+                        out.push_str(&format!("  - 响应：{status}\n"));
+                    }
+                    for finding in diagnose_http(s, now, Some(&boot)) {
+                        out.push_str(&format!(
+                            "  - {}：{} — {}\n",
+                            severity_label(finding.severity),
+                            finding.title,
+                            finding.detail
+                        ));
+                    }
+                }
+                out.push('\n');
+            }
+        }
+
         out.push_str("**报文明细**\n\n");
         for p in &f.packets {
             out.push_str(&format!(
@@ -138,6 +189,16 @@ pub fn build_report(flows: &[Flow], source: &str) -> String {
         out.push_str("\n---\n\n");
     }
 
+    let orphan: Vec<&TftpSession> = tftp_sessions
+        .iter()
+        .filter(|s| !flows.iter().any(|f| f.mac == s.client_mac))
+        .collect();
+    if !orphan.is_empty() {
+        out.push_str("## 附：TFTP 会话（未匹配到 DHCP）\n\n");
+        push_tftp(&mut out, &orphan, now, None);
+        out.push('\n');
+    }
+
     out.push_str("## 三、怎么读这份报告\n\n");
     out.push_str("DHCP 正常只有四步：**DISCOVER → OFFER → REQUEST → ACK**。\n");
     out.push_str("- 卡在 OFFER：客户端喊了，没有服务器回应。查服务器地址池、VLAN、中继、防火墙。\n");
@@ -150,6 +211,53 @@ pub fn build_report(flows: &[Flow], source: &str) -> String {
     ));
 
     out
+}
+
+fn push_tftp(out: &mut String, sessions: &[&TftpSession], now: f64, boot: Option<&BootInfo>) {
+    if let Some(boot) = boot {
+        if let Some(server) = &boot.server {
+            out.push_str(&format!("- DHCP option 66：{server}\n"));
+        }
+        if let Some(file) = &boot.file {
+            out.push_str(&format!("- DHCP option 67：{file}\n"));
+        }
+    }
+    for s in sessions {
+        out.push_str(&format!(
+            "- {} · {}（{}）\n",
+            if s.filename.is_empty() {
+                "未命名文件"
+            } else {
+                &s.filename
+            },
+            s.state(now).cn(),
+            format_clock(s.start_ts)
+        ));
+        out.push_str(&format!(
+            "  - 服务器 {}:{}，{} 块，{}，用时 {:.2}s\n",
+            s.server_ip,
+            s.server_port,
+            s.blocks_seen,
+            human_bytes(s.data_bytes),
+            s.duration()
+        ));
+        for finding in diagnose_tftp(s, now, boot) {
+            out.push_str(&format!(
+                "  - {}：{} — {}\n",
+                severity_label(finding.severity),
+                finding.title,
+                finding.detail
+            ));
+        }
+    }
+}
+
+fn severity_label(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Info => "提示",
+        Severity::Warn => "警告",
+        Severity::Error => "错误",
+    }
 }
 
 fn state_label(s: StepState) -> &'static str {

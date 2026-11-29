@@ -253,77 +253,25 @@ impl DhcpPacket {
 
 /// 从完整以太网帧解析 DHCP（兼容 802.1Q VLAN）。
 pub fn parse_ethernet(data: &[u8], ts: f64, origin: Origin) -> Option<DhcpPacket> {
-    if data.len() < 14 {
-        return None;
-    }
-    let dst_mac: [u8; 6] = data[0..6].try_into().ok()?;
-    let src_mac: [u8; 6] = data[6..12].try_into().ok()?;
-    let mut ethertype = u16::from_be_bytes([data[12], data[13]]);
-    let mut offset = 14usize;
-    let mut vlan = None;
-    while ethertype == 0x8100 || ethertype == 0x88A8 {
-        if data.len() < offset + 4 {
-            return None;
-        }
-        vlan = Some(u16::from_be_bytes([data[offset], data[offset + 1]]) & 0x0FFF);
-        ethertype = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
-        offset += 4;
-    }
-    match ethertype {
-        0x0800 => parse_ipv4(
-            &data[offset..],
-            ts,
-            origin,
-            src_mac,
-            dst_mac,
-            vlan,
-        ),
-        _ => None,
-    }
+    let datagram = crate::net::from_ethernet(data)?;
+    parse_udp(&datagram, ts, origin)
 }
 
 /// 不带以太网头的原始 IP（pcap linktype = 101）。
 pub fn parse_raw_ipv4(data: &[u8], ts: f64, origin: Origin) -> Option<DhcpPacket> {
-    parse_ipv4(data, ts, origin, [0; 6], [0; 6], None)
+    let datagram = crate::net::from_raw_ipv4(data)?;
+    parse_udp(&datagram, ts, origin)
 }
 
-fn parse_ipv4(
-    ip: &[u8],
-    ts: f64,
-    origin: Origin,
-    src_mac: [u8; 6],
-    dst_mac: [u8; 6],
-    vlan: Option<u16>,
-) -> Option<DhcpPacket> {
-    if ip.len() < 20 || ip[0] >> 4 != 4 {
+fn parse_udp(d: &crate::net::UdpDatagram<'_>, ts: f64, origin: Origin) -> Option<DhcpPacket> {
+    let is_dhcp_port =
+        |port: u16| port == DHCP_SERVER_PORT || port == DHCP_CLIENT_PORT;
+    if !is_dhcp_port(d.src_port) && !is_dhcp_port(d.dst_port) {
         return None;
     }
-    let ihl = ((ip[0] & 0x0F) as usize) * 4;
-    if ihl < 20 || ip.len() < ihl + 8 || ip[9] != 17 {
-        return None;
-    }
-    let total_len = u16::from_be_bytes([ip[2], ip[3]]) as usize;
-    let avail = ip.len().min(total_len.max(ihl + 8));
-    let src_ip = Ipv4Addr::new(ip[12], ip[13], ip[14], ip[15]);
-    let dst_ip = Ipv4Addr::new(ip[16], ip[17], ip[18], ip[19]);
-    let udp = &ip[ihl..avail];
-    if udp.len() < 8 {
-        return None;
-    }
-    let src_port = u16::from_be_bytes([udp[0], udp[1]]);
-    let dst_port = u16::from_be_bytes([udp[2], udp[3]]);
-    if src_port != DHCP_SERVER_PORT
-        && src_port != DHCP_CLIENT_PORT
-        && dst_port != DHCP_SERVER_PORT
-        && dst_port != DHCP_CLIENT_PORT
-    {
-        return None;
-    }
-    let udp_len = u16::from_be_bytes([udp[4], udp[5]]) as usize;
-    let end = udp_len.clamp(8, udp.len());
-    let payload = &udp[8..end];
     parse_dhcp(
-        payload, ts, origin, src_mac, dst_mac, src_ip, dst_ip, src_port, dst_port, vlan,
+        d.payload, ts, origin, d.src_mac, d.dst_mac, d.src_ip, d.dst_ip, d.src_port, d.dst_port,
+        d.vlan,
     )
 }
 
@@ -424,16 +372,8 @@ pub fn parse_dhcp(
 
 /// Linux cooked capture（pcap linktype 113 / 276），tcpdump 在 `-i any` 时会用它。
 pub fn parse_linux_sll(data: &[u8], ts: f64, origin: Origin) -> Option<DhcpPacket> {
-    if data.len() < 16 {
-        return None;
-    }
-    let protocol = u16::from_be_bytes([data[14], data[15]]);
-    if protocol != 0x0800 {
-        return None;
-    }
-    // SLL 里源 MAC 在 6..12（地址长度可能为 0，不关键）
-    let src_mac: [u8; 6] = data[6..12].try_into().ok()?;
-    parse_ipv4(&data[16..], ts, origin, src_mac, [0; 6], None)
+    let datagram = crate::net::from_linux_sll(data)?;
+    parse_udp(&datagram, ts, origin)
 }
 
 pub fn option_name(code: u8) -> &'static str {
@@ -662,7 +602,7 @@ impl DhcpPacket {
     }
 }
 
-fn ipv4_checksum(header: &[u8]) -> u16 {
+pub(crate) fn ipv4_checksum(header: &[u8]) -> u16 {
     let mut sum: u32 = 0;
     let mut i = 0;
     while i + 1 < header.len() {

@@ -28,6 +28,8 @@ type PcapLib = libloading::os::windows::Library;
 type PcapLib = Library;
 
 use crate::dhcp::{parse_ethernet, parse_linux_sll, parse_raw_ipv4, DhcpPacket, Origin};
+use crate::tftp::{self, TftpFilter, TftpPacket};
+use crate::tcp::{self, TcpPacket};
 
 pub fn now_epoch() -> f64 {
     SystemTime::now()
@@ -312,7 +314,9 @@ pub fn list_interfaces() -> (Vec<IfaceInfo>, Option<String>) {
 }
 
 pub enum CaptureEvent {
-    Packet(Box<DhcpPacket>),
+    Dhcp(Box<DhcpPacket>),
+    Tftp(Box<TftpPacket>),
+    Tcp(Box<TcpPacket>),
     Error(String),
 }
 
@@ -366,8 +370,10 @@ impl LiveCapture {
             }
 
             // 不设置 BPF 过滤器：VLAN 标签会让 “udp port 67” 之类的过滤器漏包。
-            // 所有帧都复制到用户态，由 parse_any_frame 在程序内过滤 DHCP。
+            // 所有帧都复制到用户态，由 parse_any_frame / parse_tftp_frame 在程序内过滤。
             let _ = ready_tx.send(Ok(()));
+
+            let mut tftp_filter = TftpFilter::default();
 
             while !stop_worker.load(Ordering::Relaxed) {
                 let mut hdr: *mut PcapPkthdr = ptr::null_mut();
@@ -388,7 +394,17 @@ impl LiveCapture {
                         let frame = unsafe { std::slice::from_raw_parts(data, len) };
                         if let Some(pkt) = parse_any_frame(frame, ts, Origin::Live) {
                             dhcp_worker.fetch_add(1, Ordering::Relaxed);
-                            if tx.send(CaptureEvent::Packet(Box::new(pkt))).is_err() {
+                            if tx.send(CaptureEvent::Dhcp(Box::new(pkt))).is_err() {
+                                break;
+                            }
+                        } else if let Some(pkt) =
+                            parse_tftp_frame(frame, ts, &mut tftp_filter)
+                        {
+                            if tx.send(CaptureEvent::Tftp(Box::new(pkt))).is_err() {
+                                break;
+                            }
+                        } else if let Some(pkt) = parse_tcp_frame(frame, ts) {
+                            if tx.send(CaptureEvent::Tcp(Box::new(pkt))).is_err() {
                                 break;
                             }
                         }
@@ -466,18 +482,49 @@ pub fn parse_any_frame(data: &[u8], ts: f64, origin: Origin) -> Option<DhcpPacke
         .or_else(|| parse_raw_ipv4(data, ts, origin))
 }
 
+/// 从一个帧里解析 TFTP 报文，并且只放行已知会话。
+pub fn parse_tftp_frame(
+    data: &[u8],
+    ts: f64,
+    filter: &mut TftpFilter,
+) -> Option<TftpPacket> {
+    let datagram = crate::net::from_ethernet(data)
+        .or_else(|| crate::net::from_linux_sll(data))
+        .or_else(|| crate::net::from_raw_ipv4(data))?;
+    let packet = tftp::parse_datagram(&datagram, ts)?;
+    if filter.accept(&packet) {
+        Some(packet)
+    } else {
+        None
+    }
+}
+
+/// 解析前往 HTTP 端口的 TCP 报文（PXE HTTP Boot 用）。
+pub fn parse_tcp_frame(data: &[u8], ts: f64) -> Option<TcpPacket> {
+    let packet = tcp::parse(data, ts)?;
+    if tcp::is_http_port(packet.src_port) || tcp::is_http_port(packet.dst_port) {
+        Some(packet)
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // pcap / pcapng 文件读取
 // ---------------------------------------------------------------------------
 
-/// 只保存 DHCP 报文：把每个 `DhcpPacket` 重新封装成以太网帧写入 pcap。
+/// 把 DHCP 和 TFTP 报文重新封装成以太网帧写入 pcap。
 ///
-/// 程序本身只保留 DHCP（UDP 67/68），所以导出的文件里不会包含其他流量。
-pub fn save_pcap(path: &Path, packets: &[DhcpPacket]) -> Result<usize, String> {
+/// 程序只保留这两类报文，导出的文件里不会包含其他流量。
+pub fn save_pcap(
+    path: &Path,
+    dhcp: &[DhcpPacket],
+    tftp: &[TftpPacket],
+) -> Result<usize, String> {
     use std::io::Write;
 
-    if packets.is_empty() {
-        return Err("没有可保存的 DHCP 报文。".to_string());
+    if dhcp.is_empty() && tftp.is_empty() {
+        return Err("没有可保存的报文。".to_string());
     }
 
     let file = File::create(path).map_err(|e| format!("创建文件失败：{e}"))?;
@@ -495,19 +542,18 @@ pub fn save_pcap(path: &Path, packets: &[DhcpPacket]) -> Result<usize, String> {
         .write_all(&header)
         .map_err(|e| format!("写入失败：{e}"))?;
 
-    let mut order: Vec<usize> = (0..packets.len()).collect();
-    order.sort_by(|&a, &b| {
-        packets[a]
-            .ts
-            .partial_cmp(&packets[b].ts)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let mut frames: Vec<(f64, Vec<u8>)> = Vec::with_capacity(dhcp.len() + tftp.len());
+    for packet in dhcp {
+        frames.push((packet.ts, packet.to_ethernet_frame()));
+    }
+    for packet in tftp {
+        frames.push((packet.ts, packet.to_ethernet_frame()));
+    }
+    frames.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut count = 0usize;
-    for i in order {
-        let packet = &packets[i];
-        let frame = packet.to_ethernet_frame();
-        let ts = packet.ts.max(0.0);
+    for (ts, frame) in frames {
+        let ts = ts.max(0.0);
         let secs = ts.trunc() as u64;
         let secs =
             u32::try_from(secs).map_err(|_| "时间戳超出 pcap 范围。".to_string())?;
@@ -529,7 +575,7 @@ pub fn save_pcap(path: &Path, packets: &[DhcpPacket]) -> Result<usize, String> {
     Ok(count)
 }
 
-pub fn load_capture_file(path: &Path) -> Result<Vec<DhcpPacket>, String> {
+pub fn load_capture_file(path: &Path) -> Result<CaptureFile, String> {
     let mut file = File::open(path).map_err(|e| format!("打不开文件：{e}"))?;
     let mut magic = [0u8; 4];
     let n = file.read(&mut magic).map_err(|e| format!("读取失败：{e}"))?;
@@ -537,7 +583,7 @@ pub fn load_capture_file(path: &Path) -> Result<Vec<DhcpPacket>, String> {
         return Err("文件太小，不是有效的抓包文件。".to_string());
     }
 
-    let packets = match magic {
+    let capture = match magic {
         [0x0A, 0x0D, 0x0D, 0x0A] => read_pcapng(path)?,
         [0xD4, 0xC3, 0xB2, 0xA1]
         | [0xA1, 0xB2, 0xC3, 0xD4]
@@ -551,34 +597,51 @@ pub fn load_capture_file(path: &Path) -> Result<Vec<DhcpPacket>, String> {
         }
     };
 
-    if packets.is_empty() {
-        return Err("文件读取成功，但没有找到 DHCP 报文（UDP 67/68）。".to_string());
+    if capture.dhcp.is_empty() && capture.tftp.is_empty() && capture.tcp.is_empty() {
+        return Err(
+            "文件读取成功，但没有找到 DHCP（UDP 67/68）、TFTP（UDP 69）或 HTTP（TCP 80/443）报文。"
+                .to_string(),
+        );
     }
-    Ok(packets)
+    Ok(capture)
 }
 
-fn read_pcap(path: &Path) -> Result<Vec<DhcpPacket>, String> {
+/// 从抓包文件里读出的三类报文。
+#[derive(Default)]
+pub struct CaptureFile {
+    pub dhcp: Vec<DhcpPacket>,
+    pub tftp: Vec<TftpPacket>,
+    pub tcp: Vec<TcpPacket>,
+}
+
+fn read_pcap(path: &Path) -> Result<CaptureFile, String> {
     let file = File::open(path).map_err(|e| format!("打不开文件：{e}"))?;
     let mut reader =
         PcapReader::new(BufReader::new(file)).map_err(|e| format!("解析 pcap 头失败：{e}"))?;
-    let mut out = Vec::new();
+    let mut capture = CaptureFile::default();
+    let mut filter = TftpFilter::default();
     while let Some(item) = reader.next_packet() {
         let Ok(pkt) = item else { break };
         let ts = pkt.timestamp.as_secs_f64();
         if let Some(p) = parse_any_frame(&pkt.data, ts, Origin::File) {
-            out.push(p);
+            capture.dhcp.push(p);
+        } else if let Some(t) = parse_tftp_frame(&pkt.data, ts, &mut filter) {
+            capture.tftp.push(t);
+        } else if let Some(t) = parse_tcp_frame(&pkt.data, ts) {
+            capture.tcp.push(t);
         }
     }
-    Ok(out)
+    Ok(capture)
 }
 
-fn read_pcapng(path: &Path) -> Result<Vec<DhcpPacket>, String> {
+fn read_pcapng(path: &Path) -> Result<CaptureFile, String> {
     use pcap_file::pcapng::blocks::interface_description::InterfaceDescriptionOption;
 
     let file = File::open(path).map_err(|e| format!("打不开文件：{e}"))?;
     let mut reader =
         PcapNgReader::new(BufReader::new(file)).map_err(|e| format!("解析 pcapng 头失败：{e}"))?;
-    let mut out = Vec::new();
+    let mut capture = CaptureFile::default();
+    let mut filter = TftpFilter::default();
     let mut last_ts = now_epoch();
     // 每个接口的 if_tsresol（默认 6 = 微秒），需要把原始计数换算成秒。
     let mut resolutions: Vec<u8> = Vec::new();
@@ -609,18 +672,30 @@ fn read_pcapng(path: &Path) -> Result<Vec<DhcpPacket>, String> {
                     raw / 1e9
                 };
                 if let Some(p) = parse_any_frame(&epb.data, last_ts, Origin::File) {
-                    out.push(p);
+                    capture.dhcp.push(p);
+                } else if let Some(t) =
+                    parse_tftp_frame(&epb.data, last_ts, &mut filter)
+                {
+                    capture.tftp.push(t);
+                } else if let Some(t) = parse_tcp_frame(&epb.data, last_ts) {
+                    capture.tcp.push(t);
                 }
             }
             Block::SimplePacket(spb) => {
                 // Simple Packet Block 没有时间戳，给个递增的占位值。
                 last_ts += 0.001;
                 if let Some(p) = parse_any_frame(&spb.data, last_ts, Origin::File) {
-                    out.push(p);
+                    capture.dhcp.push(p);
+                } else if let Some(t) =
+                    parse_tftp_frame(&spb.data, last_ts, &mut filter)
+                {
+                    capture.tftp.push(t);
+                } else if let Some(t) = parse_tcp_frame(&spb.data, last_ts) {
+                    capture.tcp.push(t);
                 }
             }
             _ => {}
         }
     }
-    Ok(out)
+    Ok(capture)
 }

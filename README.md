@@ -7,7 +7,7 @@
 
 # DHCP 数据包分析
 
-> 当前版本 **v1.0.2** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
+> 当前版本 **v1.1.0** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
 
 **下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest) · [Code signing policy](#code-signing-policy) · `winget install --id JiGuilin.DHCPPacketAnalyzer -e`
 
@@ -33,6 +33,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 - 可能原因（结合中继 giaddr、VLAN、重试次数、多服务器抢答等现场证据）
 - 具体排查动作（可以直接照着做）
 - 点节点就能看到那一步的原始报文、DHCP 选项和十六进制
+- 继续看 PXE 阶段：从 DHCP option 66/67 一路跟踪 TFTP 引导文件下载，定位卡在哪一块
 - 一键保存只含 DHCP 的 pcap，交给 Wireshark 或同事继续分析
 
 不需要会写 Wireshark 过滤器，也不需要背 DHCP 报文格式。
@@ -47,7 +48,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 | **打开 pcap 文件** | 已经用 Wireshark / tcpdump 抓好了包 | 不需要，纯离线分析 |
 | **内置演示数据** | 第一次打开、给别人演示、教学 | 不需要，零依赖 |
 
-没有装 Npcap、没有网卡也没关系：点 **「看演示数据」** 立刻能看到 6 个典型场景（正常 / 卡 OFFER / 卡 ACK / NAK / 地址冲突 / 续租）。
+没有装 Npcap、没有网卡也没关系：点 **「看演示数据」** 立刻能看到 7 个典型场景（正常 / 卡 OFFER / 卡 ACK / NAK / 地址冲突 / 续租 / HTTP Boot）。
 
 ---
 
@@ -55,7 +56,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 
 ### 方式一：安装包（推荐给最终用户）
 
-直接运行 **`DHCP-Packet-Analyzer-Setup-1.0.2.exe`**：
+直接运行 **`DHCP-Packet-Analyzer-Setup-1.1.0.exe`**：
 
 - 安装到 `C:\Program Files\DHCP Packet Analyzer`；
 - 自动创建开始菜单、桌面快捷方式，以及「DHCP 数据包分析（管理员）」快捷方式（实时抓包用）；
@@ -68,7 +69,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 ```bash
 cargo build --release
 makensis installer\dhcp-lens.nsi
-# 输出：DHCP-Packet-Analyzer-Setup-1.0.2.exe
+# 输出：DHCP-Packet-Analyzer-Setup-1.1.0.exe
 ```
 
 ### 方式二：免安装运行（zip）
@@ -205,6 +206,47 @@ sequenceDiagram
 - 是否同时收到多台服务器的 OFFER
 - 客户端要求广播回复（flags）
 - 客户端厂商类别、主机名
+
+---
+
+## PXE 启动 / TFTP
+
+PXE 启动失败经常发生在 DHCP 之后：客户端已经拿到地址，但下载引导文件这一步没有任何提示。
+
+![PXE 启动分析](docs/screenshot-pxe.png)
+
+工具会把两个阶段串起来看：
+
+- 从 DHCP ACK 里取 **option 66**（TFTP 服务器）和 **option 67**（引导文件名）
+- 自动识别 TFTP 的 RRQ / OACK / DATA / ACK / ERROR，包括服务器协商出来的临时端口
+- 统计传输大小、块数、耗时、平均速率、重复块
+- 校验实际请求的文件名是否和 option 67 一致
+- 给出卡点结论：没有响应、服务器报错、传输停滞、文件不完整、文件名不一致
+
+常见结论：
+
+| 现象 | 结论 |
+| --- | --- |
+| RRQ 之后没有任何回包 | TFTP 服务未启动 / 防火墙拦了 UDP 69 / 服务器地址不对 |
+| 收到 ERROR | 按错误码解释：文件不存在、权限不足、磁盘满等 |
+| 传输中途长时间没有新块 | 丢包、限速，或者客户端已经放弃 |
+| 重复块很多 | ACK 丢失或链路抖动，重传会明显拖慢启动 |
+| 收到的字节数少于 tsize | 文件被截断 |
+| 请求的文件名和 option 67 不一致 | 引导程序或 DHCP 配置不一致 |
+
+### HTTP Boot
+
+UEFI 客户端也常用 HTTP 启动：DHCP 的 option 67 直接是 `http://` 或 `https://` 地址。工具会：
+
+- 识别 option 67 的 URL、主机和端口
+- 跟踪对应的 TCP 连接：SYN / SYN-ACK / RST、HTTP 请求行和状态行
+- 给出结论：握手无响应、连接被重置、4xx/5xx、地址或端口和 URL 不一致
+
+![HTTP Boot 分析](docs/screenshot-http.png)
+
+> 抓包从 TCP 连接中途开始、或服务端不在 80/443/8080 端口时，只能看到部分信息。
+
+TFTP 会话显示在对应客户端的 DORA 流程图下方；如果抓包里只有 TFTP 没有 DHCP，会单独列出会话。
 
 ---
 
