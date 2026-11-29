@@ -9,7 +9,7 @@
 
 > 当前版本 **v1.0.2** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
 
-**下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest) · [Code signing policy](#code-signing-policy)
+**下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest) · [Code signing policy](#code-signing-policy) · `winget install --id JiGuilin.DHCPPacketAnalyzer -e`
 
 ![界面总览](docs/screenshot-demo.png)
 
@@ -292,6 +292,31 @@ Secret：
 4. 推送 tag：`git push origin vX.Y.Z`。
 
 安装包脚本里的默认版本只用于本地构建，CI 会用 tag 版本自动覆盖。
+
+## winget
+
+Windows 用户可以直接安装：
+
+```powershell
+winget install --id JiGuilin.DHCPPacketAnalyzer -e
+```
+
+清单在 `packaging/winget/JiGuilin.DHCPPacketAnalyzer/<version>/`，由 `packaging/winget/generate.ps1` 根据安装包自动生成（版本号、SHA256、下载地址）。
+
+发布新版本时：
+
+1. Release 工作流会自动生成 `winget-manifests-<version>.zip` 并作为 Release 资产上传；
+2. 也可以本地重新生成：
+
+   ```powershell
+   .\packaging\winget\generate.ps1 -Version 1.0.3 -InstallerPath "DHCP-Packet-Analyzer-Setup-1.0.3.exe"
+   ```
+
+3. 提交到 [winget-pkgs](https://github.com/microsoft/winget-pkgs)：
+
+   ```powershell
+   wingetcreate submit "packaging\winget\JiGuilin.DHCPPacketAnalyzer\1.0.3" --prtitle "Update JiGuilin.DHCPPacketAnalyzer to 1.0.3"
+   ```
 
 ## 开发与测试
 

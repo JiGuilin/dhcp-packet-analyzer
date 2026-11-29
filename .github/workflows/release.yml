@@ -117,6 +117,14 @@ jobs:
           $lines = foreach ($f in $files) { "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower())  $($f.Name)" }
           $lines | Set-Content -Encoding ascii SHA256SUMS.txt
 
+      - name: Generate winget manifests
+        shell: pwsh
+        run: |
+          .\packaging\winget\generate.ps1 -Version $env:APP_VERSION `
+            -InstallerPath "DHCP-Packet-Analyzer-Setup-$env:APP_VERSION.exe"
+          $dir = "packaging\winget\JiGuilin.DHCPPacketAnalyzer\$env:APP_VERSION"
+          Compress-Archive -Path "$dir\*" -DestinationPath "winget-manifests-$env:APP_VERSION.zip" -Force
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -131,8 +139,10 @@ jobs:
             - `DHCP-Packet-Analyzer-${{ env.APP_VERSION }}-portable.zip` — 免安装
             - `DHCP-Packet-Analyzer-${{ env.APP_VERSION }}-source.zip` — 源码
             - `SHA256SUMS.txt` — 校验和
+            - `winget-manifests-${{ env.APP_VERSION }}.zip` — winget 清单（用于提交到 winget-pkgs）
 
             ### 说明
+            - winget：`winget install --id JiGuilin.DHCPPacketAnalyzer -e`
             - 代码签名：${{ vars.SIGNPATH_RELEASE_SIGNING_POLICY_SLUG != '' && '安装包已通过 SignPath 签名' || '安装包未签名；SmartScreen 提示时选择「更多信息 → 仍要运行」' }}
             - Code signing policy: https://github.com/JiGuilin/dhcp-packet-analyzer#code-signing-policy
             - Npcap 不随本工具分发，首次启动由程序引导安装。
@@ -142,4 +152,5 @@ jobs:
             DHCP-Packet-Analyzer-${{ env.APP_VERSION }}-portable.zip
             DHCP-Packet-Analyzer-${{ env.APP_VERSION }}-source.zip
             SHA256SUMS.txt
+            winget-manifests-${{ env.APP_VERSION }}.zip
           fail_on_unmatched_files: true
