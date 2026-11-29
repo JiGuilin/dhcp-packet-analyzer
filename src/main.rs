@@ -14,7 +14,63 @@ use std::path::PathBuf;
 
 use app::StartMode;
 
+/// 日志目录：%LOCALAPPDATA%\dhcp-lens
+pub fn log_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("dhcp-lens")
+}
+
+/// 追加一行运行日志，崩溃排查用。
+pub fn log_line(msg: impl AsRef<str>) {
+    use std::io::Write;
+
+    let dir = log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("app.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            file,
+            "[{}] {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
+            msg.as_ref()
+        );
+    }
+}
+
+/// 把 panic 信息（含回溯）写入 crash.log，GUI 程序没有控制台也能事后排查。
+fn install_panic_hook() {
+    use std::io::Write;
+
+    let path = log_dir().join("crash.log");
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let text = format!(
+            "[{}] {}\n{}\n\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            info,
+            backtrace
+        );
+        let _ = std::fs::create_dir_all(log_dir());
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = file.write_all(text.as_bytes());
+        }
+    }));
+}
+
 fn main() -> eframe::Result<()> {
+    install_panic_hook();
+    log_line(format!("app start v{}", env!("CARGO_PKG_VERSION")));
+
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|a| a == "--help" || a == "-h") {

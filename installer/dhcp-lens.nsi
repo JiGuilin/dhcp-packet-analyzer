@@ -18,7 +18,6 @@ OutFile "..\DHCP-Packet-Analyzer-Setup-${APP_VERSION}.exe"
 InstallDir "$PROGRAMFILES64\DHCP Packet Analyzer"
 InstallDirRegKey HKLM "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel admin
-BrandingText "${APP_NAME} v${APP_VERSION}"
 
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "DHCP Packet Analyzer"
@@ -31,17 +30,36 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "MIT License"
 !define MUI_ICON "..\assets\dhcp-lens.ico"
 !define MUI_UNICON "..\assets\dhcp-lens.ico"
 !define MUI_ABORTWARNING
+!define MUI_WELCOMEPAGE_TITLE "欢迎使用安装向导"
+!define MUI_WELCOMEPAGE_TEXT "此程序将引导你完成安装。$\r$\n$\r$\n在安装之前，请先关闭其他所有应用程序。这将确保安装程序能够更新所需的系统文件，从而避免在安装后重新启动计算机。$\r$\n$\r$\n点击 [下一步(N)] 继续。"
+!define MUI_LICENSEPAGE_TEXT_TOP "请阅读以下许可条款。"
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "如果你接受许可条款，请点击「我接受」继续安装。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "选择安装位置。"
+!define MUI_FINISHPAGE_TITLE "安装完成"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载将移除已安装的程序文件、开始菜单和桌面快捷方式。"
+!define MUI_ABORTWARNING_TEXT "确定要退出安装程序吗？"
+!define MUI_UNABORTWARNING_TEXT "确定要退出卸载程序吗？"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "启动 DHCP 数据包分析（管理员权限）"
+!define MUI_FINISHPAGE_RUN_TEXT "启动程序（管理员权限）"
 !define MUI_FINISHPAGE_TEXT "安装完成。$\r$\n$\r$\n首次启动会自动检测 Npcap 抓包驱动；如果没有安装，程序内会引导你从官网下载。$\r$\n实时抓包需要管理员权限。"
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_HEADER_TEXT "许可证协议"
+!define MUI_PAGE_HEADER_SUBTEXT "请阅读以下许可条款。"
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
+!define MUI_PAGE_HEADER_TEXT "选择安装位置"
+!define MUI_PAGE_HEADER_SUBTEXT "请选择安装文件夹。"
 !insertmacro MUI_PAGE_DIRECTORY
+!define MUI_PAGE_HEADER_TEXT "正在安装"
+!define MUI_PAGE_HEADER_SUBTEXT "请稍候，安装程序正在复制文件。"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
+!define MUI_PAGE_HEADER_TEXT "卸载"
+!define MUI_PAGE_HEADER_SUBTEXT "卸载将移除已安装的程序文件、开始菜单和桌面快捷方式。"
 !insertmacro MUI_UNPAGE_CONFIRM
+!define MUI_PAGE_HEADER_TEXT "正在卸载"
+!define MUI_PAGE_HEADER_SUBTEXT "请稍候，卸载程序正在删除文件。"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "SimpChinese"

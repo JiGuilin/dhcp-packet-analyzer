@@ -245,6 +245,7 @@ impl App {
     }
 
     fn select_flow(&mut self, mac: [u8; 6]) {
+        crate::log_line(format!("select_flow {}", mac_str(&mac)));
         self.selected_mac = Some(mac);
         let blocked = self
             .flows
@@ -519,6 +520,7 @@ impl App {
     }
 
     fn load_demo(&mut self) {
+        crate::log_line("load_demo start");
         self.stop_capture();
         let base = now_epoch();
         self.packets = demo::demo_packets(base);
@@ -538,6 +540,12 @@ impl App {
             self.select_flow(flow);
         }
         self.toast("已加载演示数据：7 个典型场景");
+        crate::log_line(format!(
+            "load_demo done: flows={}, tftp={}, http={}",
+            self.flows.len(),
+            self.tftp_sessions.len(),
+            self.http_sessions.len()
+        ));
     }
 
     fn load_file(&mut self, path: PathBuf) {
@@ -1808,7 +1816,6 @@ fn draw_tftp_session(ui: &mut Ui, session: &TftpSession, now: f64, boot: Option<
             let progress = (size / total).clamp(0.0, 1.0) as f32;
             ui.add(
                 egui::ProgressBar::new(progress)
-                    .desired_width(f32::INFINITY)
                     .desired_height(6.0),
             );
         }
