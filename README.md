@@ -7,7 +7,7 @@
 
 # DHCP 数据包分析
 
-> 当前版本 **v1.1.0** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
+> 当前版本 **v1.1.1** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
 
 **下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest) · [Code signing policy](#code-signing-policy) · `winget install --id JiGuilin.DHCPPacketAnalyzer -e`
 
@@ -56,7 +56,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 
 ### 方式一：安装包（推荐给最终用户）
 
-直接运行 **`DHCP-Packet-Analyzer-Setup-1.1.0.exe`**：
+直接运行 **`DHCP-Packet-Analyzer-Setup-1.1.1.exe`**：
 
 - 安装到 `C:\Program Files\DHCP Packet Analyzer`；
 - 自动创建开始菜单、桌面快捷方式，以及「DHCP 数据包分析（管理员）」快捷方式（实时抓包用）；
@@ -69,7 +69,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 ```bash
 cargo build --release
 makensis installer\dhcp-lens.nsi
-# 输出：DHCP-Packet-Analyzer-Setup-1.1.0.exe
+# 输出：DHCP-Packet-Analyzer-Setup-1.1.1.exe
 ```
 
 ### 方式二：免安装运行（zip）

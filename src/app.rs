@@ -1186,7 +1186,10 @@ impl App {
                     );
                 }
 
-                egui::ScrollArea::vertical()
+                // egui 0.27 在可滚动列表里点击行时，行和 ScrollArea 的拖拽控件
+                // 会同时命中，触发 hit_test 的 unwrap panic。关掉拖拽滚动即可，
+                // 滚轮滚动不受影响。
+                egui::ScrollArea::vertical().drag_to_scroll(false)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.flows.is_empty() {
@@ -1331,7 +1334,7 @@ impl App {
             .show(ctx, |ui| {
                 if self.flows.is_empty() {
                     if !self.tftp_sessions.is_empty() {
-                        egui::ScrollArea::vertical()
+                        egui::ScrollArea::vertical().drag_to_scroll(false)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 draw_tftp_only(ui, &self.tftp_sessions, now);
@@ -1350,7 +1353,7 @@ impl App {
 
                 if let Some(idx) = self.flows.iter().position(|f| Some(f.mac) == self.selected_mac) {
                     let flow = &self.flows[idx];
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::vertical().drag_to_scroll(false)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             draw_flow_header(ui, flow);
@@ -2135,7 +2138,7 @@ impl App {
                 if let Some(idx) = self.selected_flow_index() {
                     let flow = &self.flows[idx];
                     let mut next: Option<Step> = None;
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::vertical().drag_to_scroll(false)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             next = draw_details(
