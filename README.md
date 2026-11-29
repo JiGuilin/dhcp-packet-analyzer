@@ -347,7 +347,7 @@ winget install --id JiGuilin.DHCPPacketAnalyzer -e
 
 发布新版本时：
 
-1. Release 工作流会自动生成 `winget-manifests-<version>.zip` 并作为 Release 资产上传；
+1. Release 工作流会自动生成 `winget-manifests-<version>`，作为 Actions artifact 上传（不放进 Release 页面，避免干扰普通用户）
 2. 也可以本地重新生成：
 
    ```powershell
