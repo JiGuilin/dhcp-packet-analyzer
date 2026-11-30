@@ -96,6 +96,13 @@ pub fn build_report(
         }
         out.push('\n');
 
+        if f.diag.conflict.is_conflict() {
+            out.push_str("**网内多台 DHCP 服务器**\n\n");
+            for line in f.diag.conflict.lines() {
+                out.push_str(&format!("- {line}\n"));
+            }
+            out.push('\n');
+        }
         if !f.diag.causes.is_empty() {
             out.push_str("**可能原因**\n\n");
             for c in &f.diag.causes {

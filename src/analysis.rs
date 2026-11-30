@@ -139,6 +139,8 @@ pub enum FlowStatus {
     Waiting,
     Stuck,
     Failed,
+    /// 地址拿到了，但同一个广播域里还有别的 DHCP 服务器在抢答，需要人去处理。
+    Conflict,
 }
 
 impl FlowStatus {
@@ -148,16 +150,77 @@ impl FlowStatus {
             FlowStatus::Waiting => "等待中",
             FlowStatus::Stuck => "卡住",
             FlowStatus::Failed => "失败",
+            FlowStatus::Conflict => "多服务器",
         }
     }
 
     pub fn rank(self) -> u8 {
         match self {
             FlowStatus::Failed => 0,
-            FlowStatus::Stuck => 1,
-            FlowStatus::Waiting => 2,
-            FlowStatus::Ok => 3,
+            FlowStatus::Conflict => 1,
+            FlowStatus::Stuck => 2,
+            FlowStatus::Waiting => 3,
+            FlowStatus::Ok => 4,
         }
+    }
+}
+
+/// 同一次事务里出现的“多余应答”：网内还有别的 DHCP 服务器在抢答。
+///
+/// 客户端只认先到的 OFFER、并只在 REQUEST 里点名一台服务器（option 54），
+/// 其他还在应答的服务器属于抢答，必须单独列出来，否则用户只看到“分配成功”，
+/// 下次却可能拿到另一个网段的地址。
+#[derive(Clone, Debug, Default)]
+pub struct ServerConflict {
+    /// 回了 OFFER 的服务器（去重）：(服务器 IP, 它提供的地址)。
+    pub offers: Vec<(Ipv4Addr, Ipv4Addr)>,
+    /// 客户端最终选中的服务器（REQUEST 里的 option 54）。
+    pub chosen: Option<Ipv4Addr>,
+    /// 不是被选中的服务器，却也回了 ACK：(服务器 IP, 它自己分配的地址)。
+    pub stray_acks: Vec<(Ipv4Addr, Ipv4Addr)>,
+    /// 不是被选中的服务器，却回了 NAK：(服务器 IP, 原因文本)。
+    pub stray_naks: Vec<(Ipv4Addr, String)>,
+}
+
+impl ServerConflict {
+    /// 除客户端选中的那台之外，还有别的服务器在应答。
+    pub fn is_conflict(&self) -> bool {
+        self.offers.len() > 1 || !self.stray_acks.is_empty() || !self.stray_naks.is_empty()
+    }
+
+    /// 参与应答的服务器 IP（OFFER / 多余 ACK / 多余 NAK 的并集，去重）。
+    pub fn servers(&self) -> Vec<Ipv4Addr> {
+        let mut set: BTreeSet<Ipv4Addr> = BTreeSet::new();
+        set.extend(self.offers.iter().map(|(server, _)| *server));
+        set.extend(self.stray_acks.iter().map(|(server, _)| *server));
+        set.extend(self.stray_naks.iter().map(|(server, _)| *server));
+        set.into_iter().collect()
+    }
+
+    /// 给人看的明细：谁给了什么地址、谁在乱回 ACK/NAK。
+    pub fn lines(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for (server, ip) in &self.offers {
+            let tag = if Some(*server) == self.chosen {
+                "（客户端选中）"
+            } else {
+                ""
+            };
+            v.push(format!("服务器 {server} 提供 {ip}{tag}"));
+        }
+        for (server, ip) in &self.stray_acks {
+            v.push(format!(
+                "服务器 {server} 不是被选中的那台，却回了 ACK（它记的地址是 {ip}）"
+            ));
+        }
+        for (server, reason) in &self.stray_naks {
+            if reason.is_empty() {
+                v.push(format!("服务器 {server} 回了 NAK（报文里没写原因）"));
+            } else {
+                v.push(format!("服务器 {server} 回了 NAK：{reason}"));
+            }
+        }
+        v
     }
 }
 
@@ -166,6 +229,10 @@ pub struct Diagnosis {
     pub status: FlowStatus,
     /// 卡在第几步（用于流程图上的红色标记）。
     pub blocked_at: Option<Step>,
+    /// 网内多台 DHCP 服务器抢答的明细（没有冲突时为空）。
+    pub conflict: ServerConflict,
+    /// 这次事务“说了算”的服务器：REQUEST 的 option 54 → 选中服务器的 ACK → 最后一条带 option 54 的报文。
+    pub server: Option<Ipv4Addr>,
     pub title: String,
     pub subtitle: String,
     pub causes: Vec<String>,
@@ -1006,10 +1073,11 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
         });
     }
 
-    let status: FlowStatus;
+    // 多服务器抢答时，成功分支还要再改判一次（Ok → Conflict），所以这三个绑定要可变。
+    let mut status: FlowStatus;
     let mut blocked_at: Option<Step> = None;
-    let title;
-    let subtitle;
+    let mut title;
+    let mut subtitle;
     let mut causes: Vec<String> = Vec::new();
     let mut fixes: Vec<String> = Vec::new();
 
@@ -1030,7 +1098,54 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
         }
     };
 
-    if let Some(nak_pkt) = nak.last() {
+    // 多服务器检测：只有 REQUEST 里点名的那台（option 54）才算“正主”，
+    // 同一个 xid 里其他服务器的 OFFER / ACK / NAK 都属于抢答，要单独记下来。
+    let mut conflict = ServerConflict {
+        chosen: request.iter().rev().find_map(|p| p.server_id()),
+        ..Default::default()
+    };
+    for p in &offer {
+        if let Some(server) = p.server_id() {
+            let entry = (server, ip_of(p));
+            if !conflict.offers.contains(&entry) {
+                conflict.offers.push(entry);
+            }
+        }
+    }
+    for p in &ack {
+        if let Some(server) = p.server_id() {
+            if conflict.chosen.is_none() {
+                conflict.chosen = Some(server);
+            }
+            if Some(server) != conflict.chosen {
+                let entry = (server, ip_of(p));
+                if !conflict.stray_acks.contains(&entry) {
+                    conflict.stray_acks.push(entry);
+                }
+            }
+        }
+    }
+    // 客户端已经拿到 ACK 时，别的服务器再回 NAK 只是抢答，不能把这次成功判成失败；
+    // 没有 ACK 时 NAK 是唯一答复，仍然按失败处理。
+    let has_ack = !ack.is_empty();
+    for p in &nak {
+        let server = p.server_id().unwrap_or(p.src_ip);
+        if has_ack && Some(server) != conflict.chosen {
+            let reason = p
+                .option(56)
+                .map(|d| String::from_utf8_lossy(d).trim().to_string())
+                .unwrap_or_default();
+            let entry = (server, reason);
+            if !conflict.stray_naks.contains(&entry) {
+                conflict.stray_naks.push(entry);
+            }
+        }
+    }
+
+    if let Some(nak_pkt) = nak.last().filter(|p| {
+        let server = p.server_id().unwrap_or(p.src_ip);
+        !has_ack || Some(server) == conflict.chosen
+    }) {
         status = FlowStatus::Failed;
         blocked_at = Some(Step::Ack);
         states[3] = StepState::Failed;
@@ -1083,7 +1198,14 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
         ];
     } else if !ack.is_empty() {
         status = FlowStatus::Ok;
-        let ack_pkt = ack.last().unwrap();
+        // 网内有多台服务器时，以客户端选中的那台回的 ACK 为准，
+        // 不能把抢答服务器的地址当成最终结果。
+        let ack_pkt = ack
+            .iter()
+            .rev()
+            .find(|p| p.server_id() == conflict.chosen)
+            .copied()
+            .unwrap_or_else(|| *ack.last().unwrap());
         let ip = ip_of(ack_pkt);
         let lease = ack_pkt.lease_time();
         let server = ack_pkt
@@ -1118,6 +1240,17 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
                 "DHCP 已经成功。若客户端还是不能上网，请继续检查默认网关、ARP 和 DNS。".into(),
                 "想确认续租是否正常：等租期过半（T1）时再抓一次，应看到单播 REQUEST → ACK。".into(),
             ];
+            if conflict.is_conflict() {
+                status = FlowStatus::Conflict;
+                title = format!(
+                    "分配成功，但网内有 {} 台 DHCP 服务器同时应答",
+                    conflict.servers().len()
+                );
+                subtitle = format!(
+                    "{mac_s} 最终从 {server} 拿到 {ip}，但同一次事务里还有别的服务器抢答：{}。多服务器抢答会让客户端时好时坏，甚至拿到别的网段的地址。",
+                    conflict.lines().join("；")
+                );
+            }
         }
     } else if !discover.is_empty() && offer.is_empty() {
         blocked_at = Some(Step::Offer);
@@ -1249,6 +1382,13 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
         fixes = vec!["重新从客户端发起一次 DHCP（拔插网线 / `ipconfig /renew`）即可看到完整四步。".into()];
     }
 
+    if conflict.is_conflict() {
+        let mut merged = conflict_causes(&conflict);
+        merged.append(&mut causes);
+        causes = merged;
+        fixes.extend(conflict_fixes(&conflict));
+    }
+
     let steps = Step::ALL
         .iter()
         .enumerate()
@@ -1264,8 +1404,18 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
     let retries = discover.len().saturating_sub(1);
     let wait_secs = since_last;
     let lease_ip = ack
-        .last()
+        .iter()
+        .rev()
+        .find(|p| p.server_id() == conflict.chosen)
         .map(|p| ip_of(p))
+        .or_else(|| ack.last().map(|p| ip_of(p)))
+        .or_else(|| {
+            offer
+                .iter()
+                .rev()
+                .find(|p| p.server_id() == conflict.chosen)
+                .map(|p| ip_of(p))
+        })
         .or_else(|| offer.last().map(|p| ip_of(p)))
         .filter(|ip| !ip.is_unspecified());
 
@@ -1311,19 +1461,53 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
     if let Some(ip) = discover.iter().find_map(|p| p.requested_ip()) {
         evidence.push(format!("客户端希望使用 {ip}（option 50）"));
     }
-    let servers: BTreeSet<String> = offer
-        .iter()
-        .filter_map(|p| p.server_id())
-        .map(|ip| ip.to_string())
-        .collect();
-    if servers.len() > 1 {
+    if conflict.offers.len() > 1 {
         evidence.push(format!(
             "收到 {} 台服务器的 OFFER：{}（多服务器容易互相抢答）",
-            servers.len(),
-            servers.into_iter().collect::<Vec<_>>().join("，")
+            conflict.offers.len(),
+            conflict
+                .offers
+                .iter()
+                .map(|(server, ip)| format!("{server} 给 {ip}"))
+                .collect::<Vec<_>>()
+                .join("，")
         ));
     }
-    if let Some(ack_pkt) = ack.last() {
+    if !conflict.stray_acks.is_empty() {
+        evidence.push(format!(
+            "有 {} 台服务器不是被选中的那台却也回了 ACK：{}",
+            conflict.stray_acks.len(),
+            conflict
+                .stray_acks
+                .iter()
+                .map(|(server, ip)| format!("{server}（{ip}）"))
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    if !conflict.stray_naks.is_empty() {
+        evidence.push(format!(
+            "有 {} 台服务器回了 NAK：{}",
+            conflict.stray_naks.len(),
+            conflict
+                .stray_naks
+                .iter()
+                .map(|(server, reason)| if reason.is_empty() {
+                    server.to_string()
+                } else {
+                    format!("{server}（{reason}）")
+                })
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    if let Some(ack_pkt) = ack
+        .iter()
+        .rev()
+        .find(|p| p.server_id() == conflict.chosen)
+        .copied()
+        .or_else(|| ack.last().copied())
+    {
         if let Some(gw) = ack_pkt.option_str(3) {
             evidence.push(format!("网关 = {gw}"));
         }
@@ -1340,9 +1524,16 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
         ));
     }
 
+    // 别用“最后一条带 option 54 的报文”：多服务器时那可能是抢答服务器的 NAK。
+    let server = conflict
+        .chosen
+        .or_else(|| attempt.iter().rev().find_map(|p| p.server_id()));
+
     Diagnosis {
         status,
         blocked_at,
+        conflict,
+        server,
         title,
         subtitle,
         causes,
@@ -1355,6 +1546,67 @@ fn diagnose(attempt: &[DhcpPacket], now: f64, mac: &[u8; 6]) -> Diagnosis {
         wait_secs,
         attempt_start: first_ts,
     }
+}
+
+/// 多服务器抢答的可能原因（带具体地址，拿到报告就能直接去查）。
+fn conflict_causes(conflict: &ServerConflict) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if conflict.offers.len() > 1 {
+        v.push(format!(
+            "同一个广播域里有 {} 台服务器回了 OFFER：{}。客户端只认先到的那台，地址段、网关、DNS 都可能完全不同。",
+            conflict.offers.len(),
+            conflict
+                .offers
+                .iter()
+                .map(|(server, ip)| format!("{server} 给 {ip}"))
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    for (server, ip) in &conflict.stray_acks {
+        v.push(format!(
+            "服务器 {server} 没被客户端选中，却也对同一个 xid 回了 ACK（它认为客户端要用 {ip}）：它没检查 REQUEST 里的 server identifier（option 54），属于配置错误或私接设备。"
+        ));
+    }
+    for (server, _) in &conflict.stray_naks {
+        v.push(format!(
+            "服务器 {server} 对这次请求回了 NAK：它管理的网段里没有客户端要的地址，说明网内存在第二套地址规划。"
+        ));
+    }
+    v.push(
+        "常见来源：私接的路由器/无线 AP 自带 DHCP、虚拟机软件（VMware vmnet8、Hyper-V、VirtualBox）的 DHCP 服务、树莓派/NAS 上的 dnsmasq、旧 DHCP 服务器没下线、双机热备没做正规 HA。"
+            .to_string(),
+    );
+    v
+}
+
+/// 多服务器抢答怎么处理：先止血，再定位，最后做正规方案。
+fn conflict_fixes(conflict: &ServerConflict) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if !conflict.stray_naks.is_empty() {
+        v.push("先处理会回 NAK 的那台：它会让客户端放掉刚拿到的地址，是最直接的破网原因。".to_string());
+    }
+    v.push(
+        "按 server identifier 的 IP 逐台定位：在交换机 MAC 地址表里找端口，或看客户端 arp 表，关掉多余的 DHCP 服务。"
+            .into(),
+    );
+    v.push(
+        "在接入交换机上开 DHCP Snooping，只把上联到正式 DHCP 服务器（或中继）的端口设为信任口，其余端口丢弃服务器方向的 DHCP。"
+            .into(),
+    );
+    v.push(
+        "虚拟机宿主机：VMware「虚拟网络编辑器」里关掉 vmnet 的 DHCP，或让虚拟机网卡桥接到物理网并由物理网 DHCP 统一分配。"
+            .into(),
+    );
+    v.push(
+        "确实需要两台时走正规方案：地址池不重叠（split scope）或做 DHCP 故障转移/HA，并保证两台下发的网关/DNS 完全一致。"
+            .into(),
+    );
+    v.push(
+        "复测时只看一台服务器就能确认：抓 udp 67，同一个 xid 应该只有一台服务器应答。"
+            .into(),
+    );
+    v
 }
 
 fn offer_causes(attempt: &[DhcpPacket], discover: &[&DhcpPacket]) -> Vec<String> {
@@ -1469,6 +1721,23 @@ fn done_note(step: Step, pkts: &[&DhcpPacket]) -> String {
             }
         }
         Step::Offer => {
+            // 多服务器抢答时把每台给的地址都列出来：只取最后一条会让人以为网里只有一台。
+            let mut pairs: Vec<(Ipv4Addr, Ipv4Addr)> = Vec::new();
+            for p in pkts.iter() {
+                if let Some(server) = p.server_id() {
+                    let entry = (server, p.yiaddr);
+                    if !pairs.contains(&entry) {
+                        pairs.push(entry);
+                    }
+                }
+            }
+            if pairs.len() > 1 {
+                return pairs
+                    .iter()
+                    .map(|(server, ip)| format!("{server} 提供 {ip}"))
+                    .collect::<Vec<_>>()
+                    .join("；");
+            }
             let p = pkts.last().unwrap();
             let server = p
                 .server_id()
@@ -1569,5 +1838,190 @@ mod tests {
             .find(|f| f.mac_str() == "A4:5E:60:3F:88:02")
             .expect("demo flow");
         assert_eq!(waiting.diag.status, FlowStatus::Waiting);
+    }
+
+    /// 用真实编码器造一条报文，避免测试里手写 BOOTP 字节。
+    #[allow(clippy::too_many_arguments)]
+    fn pkt(
+        ts: f64,
+        xid: u32,
+        client: [u8; 6],
+        server: Ipv4Addr,
+        yiaddr: Ipv4Addr,
+        msg: MsgType,
+        extra: Vec<(u8, Vec<u8>)>,
+    ) -> DhcpPacket {
+        use crate::dhcp::{build_dhcp, parse_dhcp, Origin};
+
+        let from_client = msg.from_client();
+        let raw = build_dhcp(
+            if from_client { 1 } else { 2 },
+            xid,
+            0,
+            0x8000,
+            Ipv4Addr::UNSPECIFIED,
+            yiaddr,
+            Ipv4Addr::UNSPECIFIED,
+            client,
+            msg,
+            &extra,
+        );
+        let server_mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let (src_mac, dst_mac, src_ip, dst_ip, sport, dport) = if from_client {
+            (client, [0xFF; 6], Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 68, 67)
+        } else {
+            (server_mac, client, server, Ipv4Addr::BROADCAST, 67, 68)
+        };
+        parse_dhcp(
+            &raw, ts, Origin::Demo, src_mac, dst_mac, src_ip, dst_ip, sport, dport, None,
+        )
+        .expect("测试报文应能解析")
+    }
+
+    /// 两台服务器抢答、第三台还回 NAK 时，结论必须是“分配成功 + 多服务器冲突”，
+    /// 不能因为那条 NAK 就把整次分配判成失败。
+    #[test]
+    fn multi_server_conflict_is_flagged() {
+        let mac = [0x00, 0x0C, 0x29, 0xA6, 0xA7, 0x62];
+        let srv_a = Ipv4Addr::new(192, 168, 25, 22);
+        let srv_b = Ipv4Addr::new(192, 168, 25, 204);
+        let srv_c = Ipv4Addr::new(192, 168, 25, 254);
+        let ip_a = Ipv4Addr::new(192, 168, 25, 9);
+        let ip_b = Ipv4Addr::new(192, 168, 25, 49);
+        let xid = 0x2BA6_A762;
+        let t = 1_700_000_000.0;
+        let lease = 86_400u32.to_be_bytes().to_vec();
+
+        let packets = vec![
+            pkt(t, xid, mac, srv_a, Ipv4Addr::UNSPECIFIED, MsgType::Discover, vec![]),
+            pkt(
+                t + 0.001,
+                xid,
+                mac,
+                srv_a,
+                ip_a,
+                MsgType::Offer,
+                vec![(54, srv_a.octets().to_vec()), (51, lease.clone())],
+            ),
+            pkt(
+                t + 0.060,
+                xid,
+                mac,
+                srv_b,
+                ip_b,
+                MsgType::Offer,
+                vec![(54, srv_b.octets().to_vec()), (51, lease.clone())],
+            ),
+            pkt(
+                t + 1.000,
+                xid,
+                mac,
+                srv_a,
+                Ipv4Addr::UNSPECIFIED,
+                MsgType::Request,
+                vec![
+                    (54, srv_a.octets().to_vec()),
+                    (50, ip_a.octets().to_vec()),
+                ],
+            ),
+            pkt(
+                t + 1.001,
+                xid,
+                mac,
+                srv_a,
+                ip_a,
+                MsgType::Ack,
+                vec![(54, srv_a.octets().to_vec()), (51, lease.clone())],
+            ),
+            // B 没被客户端选中，却也回了 ACK（没看 option 54）
+            pkt(
+                t + 1.002,
+                xid,
+                mac,
+                srv_b,
+                ip_b,
+                MsgType::Ack,
+                vec![(54, srv_b.octets().to_vec()), (51, lease)],
+            ),
+            // C 直接 NAK：它的网段里没有 192.168.25.9
+            pkt(
+                t + 1.005,
+                xid,
+                mac,
+                srv_c,
+                Ipv4Addr::UNSPECIFIED,
+                MsgType::Nak,
+                vec![
+                    (54, srv_c.octets().to_vec()),
+                    (56, b"requested address not available".to_vec()),
+                ],
+            ),
+        ];
+
+        let flows = analyze_flows(&packets, &[], &[], t + 60.0);
+        let flow = flows.iter().find(|f| f.mac == mac).expect("flow");
+        assert_eq!(flow.diag.status, FlowStatus::Conflict);
+        assert_eq!(flow.diag.lease_ip, Some(ip_a));
+        assert!(flow.diag.title.contains("同时应答"));
+        assert_eq!(flow.diag.conflict.offers.len(), 2);
+        assert_eq!(flow.diag.conflict.chosen, Some(srv_a));
+        assert_eq!(flow.diag.conflict.stray_acks, vec![(srv_b, ip_b)]);
+        assert_eq!(flow.diag.conflict.stray_naks.len(), 1);
+        assert_eq!(flow.diag.conflict.servers().len(), 3);
+        // 头部“服务器”必须是被选中的那台，不能是回 NAK 的 .254
+        assert_eq!(flow.diag.server, Some(srv_a));
+        // 流程图 OFFER 节点必须把两台服务器都写出来
+        let note = &flow.diag.steps[1].note;
+        assert!(note.contains("192.168.25.22 提供 192.168.25.9"), "{note}");
+        assert!(note.contains("192.168.25.204 提供 192.168.25.49"), "{note}");
+        assert!(flow
+            .diag
+            .causes
+            .iter()
+            .any(|c| c.contains("192.168.25.204")));
+    }
+
+    /// 只有一台服务器、NAK 就是唯一答复时，仍然判失败。
+    #[test]
+    fn lone_nak_stays_failure() {
+        let mac = [0x00, 0x0C, 0x29, 0xA6, 0xA7, 0x63];
+        let srv = Ipv4Addr::new(192, 168, 25, 254);
+        let wanted = Ipv4Addr::new(192, 168, 25, 9);
+        let xid = 0x1122_3344;
+        let t = 1_700_000_000.0;
+        let packets = vec![
+            pkt(t, xid, mac, srv, Ipv4Addr::UNSPECIFIED, MsgType::Discover, vec![]),
+            pkt(
+                t + 0.001,
+                xid,
+                mac,
+                srv,
+                wanted,
+                MsgType::Offer,
+                vec![(54, srv.octets().to_vec())],
+            ),
+            pkt(
+                t + 0.500,
+                xid,
+                mac,
+                srv,
+                Ipv4Addr::UNSPECIFIED,
+                MsgType::Request,
+                vec![(54, srv.octets().to_vec()), (50, wanted.octets().to_vec())],
+            ),
+            pkt(
+                t + 0.501,
+                xid,
+                mac,
+                srv,
+                Ipv4Addr::UNSPECIFIED,
+                MsgType::Nak,
+                vec![(54, srv.octets().to_vec())],
+            ),
+        ];
+        let flows = analyze_flows(&packets, &[], &[], t + 60.0);
+        let flow = flows.iter().find(|f| f.mac == mac).expect("flow");
+        assert_eq!(flow.diag.status, FlowStatus::Failed);
+        assert!(!flow.diag.conflict.is_conflict());
     }
 }

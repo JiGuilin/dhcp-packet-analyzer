@@ -7,7 +7,7 @@
 
 # DHCP 数据包分析
 
-> 当前版本 **v1.1.1** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
+> 当前版本 **v1.2.0** · 抓一次包，用一张 DORA 流程图告诉你：DHCP 到底卡在哪一步、为什么、下一步查什么。
 
 **下载：** [GitHub Releases](https://github.com/JiGuilin/dhcp-packet-analyzer/releases/latest) · [Code signing policy](#code-signing-policy) · `winget install --id JiGuilin.DHCPPacketAnalyzer -e`
 
@@ -56,7 +56,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 
 ### 方式一：安装包（推荐给最终用户）
 
-直接运行 **`DHCP-Packet-Analyzer-Setup-1.1.1.exe`**：
+直接运行 **`DHCP-Packet-Analyzer-Setup-1.2.0.exe`**：
 
 - 安装到 `C:\Program Files\DHCP Packet Analyzer`；
 - 自动创建开始菜单、桌面快捷方式，以及「DHCP 数据包分析（管理员）」快捷方式（实时抓包用）；
@@ -69,7 +69,7 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 ```bash
 cargo build --release
 makensis installer\dhcp-lens.nsi
-# 输出：DHCP-Packet-Analyzer-Setup-1.1.1.exe
+# 输出：DHCP-Packet-Analyzer-Setup-1.2.0.exe
 ```
 
 ### 方式二：免安装运行（zip）
@@ -122,7 +122,7 @@ dhcp-lens --make-demo out.pcap   # 生成一份演示用 pcap（可用 Wireshark
 
 每个 MAC 一行，按“问题优先”排序：
 
-- **红色** = 卡住 / 失败，**黄色** = 等待中，**绿色** = 四步完成
+- **红色** = 卡住 / 失败，**黄色** = 等待中 / 多服务器抢答，**绿色** = 四步完成
 - 第三行直接写明卡点，例如“卡在 OFFER”“失败于 REQUEST”
 - 点一行，中间和右侧立即切到这个客户端
 
@@ -166,7 +166,9 @@ flowchart TD
     O -- 有 --> R{有 REQUEST?}
     R -- 没有 --> R0[【卡在 REQUEST】<br/>客户端没确认]
     R -- 有 --> N{有 NAK?}
-    N -- 有 --> N0[【被服务器拒绝】<br/>地址不属于本网段 / 租约冲突]
+    N -- 有 --> N1{NAK 来自选中的服务器?}
+    N1 -- 是 --> N0[【被服务器拒绝】<br/>地址不属于本网段 / 租约冲突]
+    N1 -- 否（已经收到 ACK） --> OK2[分配成功，但网内有多台 DHCP 服务器]
     N -- 没有 --> A{有 ACK?}
     A -- 有 --> OK[分配成功]
     A -- 没有 --> A0[【卡在 ACK】<br/>服务器没最终确认]
@@ -186,14 +188,15 @@ sequenceDiagram
 
 > **判定阈值**：最后一条报文之后超过 **5 秒** 没有下一步，就判定为“卡住”。5 秒以内显示“等待中”，避免刚发出请求就误报。
 
-### 六种结论与优先排查项
+### 七种结论与优先排查项
 
 | 结论 | 典型现象 | 优先检查 |
 | --- | --- | --- |
 | **卡在 OFFER** | DISCOVER 重试多次，没有任何 OFFER | ① 服务器 DHCP 服务/作用域/地址池 ② 是否跨广播域且没配中继 ③ 交换机 DHCP Snooping 信任口、ACL 是否放行 UDP 67 ④ 中继 giaddr 到服务器的路由 |
 | **卡在 REQUEST** | 有 OFFER，客户端不确认 | ① 客户端是否真的收到 OFFER（单播回程是否被拦）② 地址是否被静态占用（ARP 探测冲突）③ 是否有多台 DHCP 服务器抢答 ④ 客户端 DHCP Client 服务 |
 | **卡在 ACK** | REQUEST 发了，没有 ACK/NAK | ① 服务器租约库/数据库是否正常 ② 单播 ACK 回程路由/ACL ③ server identifier 是否指向当前服务器 ④ 抓包点是否只看到单向流量 |
-| **被 NAK** | 服务器回 DHCPNAK | ① 请求的 IP 是否属于本网段（换过 VLAN/网络）② 租约是否过期/被回收 ③ 地址是否被标记冲突 |
+| **被 NAK** | 服务器回 DHCPNAK，且没有别的服务器回 ACK | ① 请求的 IP 是否属于本网段（换过 VLAN/网络）② 租约是否过期/被回收 ③ 地址是否被标记冲突 |
+| **多服务器抢答** | 同一个 xid 里两台以上服务器回 OFFER；没被选中的那台也回 ACK，甚至被第三台回 NAK | ① 按 server identifier 的 IP 逐台定位（交换机 MAC 地址表 → 端口）② 关掉私接路由器/AP 和虚拟机 vmnet 的 DHCP ③ 接入交换机开 DHCP Snooping，只信任上联口 ④ 确实要两台就做 split scope / 故障转移 |
 | **地址冲突** | 客户端收到 OFFER 后发 DECLINE | ① 是否有静态 IP 占了地址池 ② 扫描器/虚拟机/残留 ARP ③ 地址池是否排除了网关、服务器等固定地址 |
 | **分配成功** | 四步完整，收到 ACK | DHCP 已经成功；如果仍不能上网，继续查网关、ARP、DNS |
 
@@ -203,7 +206,8 @@ sequenceDiagram
 - VLAN 标签
 - DISCOVER 重试次数和各次时间点
 - 客户端请求的 IP（option 50）
-- 是否同时收到多台服务器的 OFFER
+- 是否同时收到多台服务器的 OFFER（列出每台服务器给的地址）
+- 多服务器抢答明细：谁没被选中却也回了 ACK / NAK，以及 NAK 的原因文本
 - 客户端要求广播回复（flags）
 - 客户端厂商类别、主机名
 
@@ -363,7 +367,7 @@ winget install --id JiGuilin.DHCPPacketAnalyzer -e
 ## 开发与测试
 
 ```bash
-cargo test          # 9 个单元测试：解析、VLAN、演示数据、诊断状态机、pcap / pcapng 往返
+cargo test          # 11 个单元测试：解析、VLAN、演示数据、诊断状态机（含多服务器抢答）、pcap / pcapng 往返
 cargo run -- --demo # 开发模式直接看界面
 ```
 

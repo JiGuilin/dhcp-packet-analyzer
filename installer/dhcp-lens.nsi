@@ -7,7 +7,7 @@ SetCompressorDictSize 64
 
 !define APP_NAME "DHCP 数据包分析"
 !ifndef APP_VERSION
-  !define APP_VERSION "1.1.1"
+  !define APP_VERSION "1.2.0"
 !endif
 !define APP_PUBLISHER "DHCP Packet Analyzer"
 !define APP_EXE "dhcp-lens.exe"

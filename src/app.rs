@@ -1513,8 +1513,13 @@ fn draw_flow_header(ui: &mut Ui, flow: &Flow) {
                 {
                     chip(ui, format!("中继 {g}"), ACCENT, ACCENT_BG);
                 }
-                if let Some(h) = flow.packets.iter().rev().find_map(|p| p.server_id()) {
-                    chip(ui, format!("服务器 {h}"), MUTED, GREY_BG);
+                if let Some(h) = diag.server {
+                    let text = if diag.conflict.is_conflict() {
+                        format!("服务器 {h}（选中）")
+                    } else {
+                        format!("服务器 {h}")
+                    };
+                    chip(ui, text, MUTED, GREY_BG);
                 }
             });
         });
@@ -2001,6 +2006,23 @@ fn draw_http_session(ui: &mut Ui, session: &HttpSession, now: f64, boot: Option<
 fn draw_analysis(ui: &mut Ui, flow: &Flow, action: &mut Option<CenterAction>) {
     let diag = &flow.diag;
     card(ui, WHITE, BORDER, |ui| {
+        if diag.conflict.is_conflict() {
+            ui.label(
+                RichText::new(format!(
+                    "网内 {} 台 DHCP 服务器同时应答",
+                    diag.conflict.servers().len()
+                ))
+                .size(14.0)
+                .strong()
+                .color(AMBER),
+            );
+            ui.add_space(6.0);
+            for (i, line) in diag.conflict.lines().iter().enumerate() {
+                numbered_row(ui, i + 1, line, AMBER);
+            }
+            ui.add_space(8.0);
+        }
+
         if !diag.causes.is_empty() {
             ui.label(
                 RichText::new("可能原因")
@@ -3152,6 +3174,7 @@ fn status_palette(status: FlowStatus) -> (Color32, Color32) {
     match status {
         FlowStatus::Ok => (GREEN, GREEN_BG),
         FlowStatus::Waiting => (AMBER, AMBER_BG),
+        FlowStatus::Conflict => (AMBER, AMBER_BG),
         FlowStatus::Stuck | FlowStatus::Failed => (RED, RED_BG),
     }
 }
@@ -3197,7 +3220,7 @@ fn status_icon(ui: &mut Ui, status: FlowStatus) {
             painter.line_segment([c, c + vec2(0.0, -7.0)], stroke(2.2, WHITE));
             painter.line_segment([c, c + vec2(6.0, 2.0)], stroke(2.2, WHITE));
         }
-        FlowStatus::Stuck | FlowStatus::Failed => {
+        FlowStatus::Stuck | FlowStatus::Failed | FlowStatus::Conflict => {
             painter.line_segment(
                 [c + vec2(0.0, -8.0), c + vec2(0.0, 2.0)],
                 stroke(2.6, WHITE),
