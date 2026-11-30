@@ -5,19 +5,19 @@ Publisher: JiGuilin
 PublisherUrl: https://github.com/JiGuilin
 PublisherSupportUrl: https://github.com/JiGuilin/dhcp-packet-analyzer/issues
 Author: JiGuilin
-PackageName: DHCP 鏁版嵁鍖呭垎鏋?
+PackageName: DHCP 数据包分析
 PackageUrl: https://github.com/JiGuilin/dhcp-packet-analyzer
 License: MIT
 LicenseUrl: https://github.com/JiGuilin/dhcp-packet-analyzer/blob/main/LICENSE
 Copyright: Copyright (c) JiGuilin
-ShortDescription: 鐢ㄤ竴寮?DORA 娴佺▼鍥惧憡璇変綘 DHCP 鍒板簳鍗″湪鍝竴姝ャ€?
-Description: 鎵撳紑 pcap 鏂囦欢鎴栧疄鏃舵姄鍖咃紝瑙ｆ瀽 DHCP锛圖ORA锛変氦浜掕繃绋嬶紝骞朵互娴佺▼鍥惧舰寮忛€愭璇婃柇锛氬摢涓€姝ュけ璐ャ€佸師鍥犳槸浠€涔堛€佷笅涓€姝ヨ鏌ヤ粈涔堛€傛敮鎸佸鍑?pcap 鍜屽紩瀵煎畨瑁?Npcap銆?
+ShortDescription: 用一张 DORA 流程图告诉你 DHCP 到底卡在哪一步。
+Description: 打开 pcap 文件或实时抓包，解析 DHCP（DORA）交互过程，并以流程图形式逐步诊断：哪一步失败、原因是什么、下一步该查什么。支持导出 pcap 和引导安装 Npcap。
 Tags:
   - dhcp
   - dora
-  - 缃戠粶
-  - 鎶撳寘
-  - 鎺掗殰
+  - 网络
+  - 抓包
+  - 排障
 ReleaseNotesUrl: https://github.com/JiGuilin/dhcp-packet-analyzer/releases/tag/v1.2.0
 ManifestType: locale
 ManifestVersion: 1.6.0

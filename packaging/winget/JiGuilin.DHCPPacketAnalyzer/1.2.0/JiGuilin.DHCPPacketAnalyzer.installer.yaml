@@ -12,7 +12,7 @@ InstallModes:
   - silentWithProgress
 UpgradeBehavior: install
 AppsAndFeaturesEntries:
-  - DisplayName: DHCP 鏁版嵁鍖呭垎鏋?
+  - DisplayName: DHCP 数据包分析
     Publisher: DHCP Packet Analyzer
     DisplayVersion: 1.2.0
     ProductCode: DHCPLens
