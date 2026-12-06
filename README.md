@@ -64,7 +64,17 @@ DHCP 排障最痛苦的不是抓包，而是“抓到了但看不懂”：
 - **不包含 Npcap**（许可证禁止再分发），首次启动由程序引导下载或选择本地安装包；
 - 安装包未做代码签名，Windows SmartScreen 提示时点 **「更多信息 → 仍要运行」**。
 
-自己编译安装包（需要 NSIS 3.x）：
+自己编译安装包（需要 NSIS 3.x，没装可执行 `winget install NSIS.NSIS`）：
+
+```powershell
+# 一键：测试 + release 构建 + 安装包 + portable/source zip + SHA256SUMS + winget 清单
+.\scripts\build.ps1
+
+# 只要 exe 和安装包
+.\scripts\build.ps1 -SkipPortable -SkipSource -SkipChecksums -SkipWinget
+```
+
+脚本复刻 `.github/workflows/release.yml` 的步骤，支持 `-SkipTests`、`-SkipInstaller`、`-SkipWinget`、`-OutDir` 等开关。本地产物不签名（签名只在 CI 走 SignPath），源码 zip 来自 `git archive HEAD`，不含未提交改动。也可以手动执行：
 
 ```bash
 cargo build --release

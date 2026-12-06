@@ -25,6 +25,17 @@ cargo run -- --demo         # 直接打开界面并加载演示数据
 - Clippy 基线有 6 条历史 warning（`analysis.rs` 的 `from_*`/`== false`、`demo.rs::mk` 参数过多、`dhcp.rs` 的 `from_*`/`chunks_exact`/参数过多）。不要新增 warning，也不要为了消 warning 大改公共 API。
 - 截图模式：`cargo run --features screenshot`，配合环境变量 `EFRAME_SCREENSHOT_TO=<out.png>`；产物放在 `docs/`。
 
+### 一键编译 + 打包（复刻 `release.yml`）
+
+```powershell
+.\scripts\build.ps1            # test + release + NSIS + portable/source zip + SHA256SUMS + winget
+.\scripts\build.ps1 -SkipWinget -SkipSource
+```
+
+- 参数：`-Version`（默认读 `Cargo.toml`，传入时必须一致）、`-OutDir`、`-SkipTests`、`-SkipInstaller`、`-SkipPortable`、`-SkipSource`、`-SkipChecksums`、`-SkipWinget`。
+- 本地产物不签名；源码 zip 来自 `git archive HEAD`，不含未提交改动。
+- `scripts\build.bat` 是双击/命令行用的包装器。
+
 ### 安装包（NSIS）
 
 ```powershell
